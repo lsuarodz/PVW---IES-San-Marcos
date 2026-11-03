@@ -2438,7 +2438,8 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
               return (
                 <React.Fragment key={printingRecipe.id + '_' + index}>
                   <div 
-                    className={`recipe-page-sheet ${isSubRecipe ? 'print:break-before-page print-elaborado-page print:mt-0 print:pt-2' : 'recipe-dish-container print:break-before-auto print:mt-0'} px-3 py-2 relative text-stone-900 font-serif w-[794px] bg-white print:w-full print:block print:h-auto print:min-h-0 print:overflow-visible print:box-border print:text-stone-900 print:static`}
+                    className={`recipe-page-sheet break-inside-avoid ${isSubRecipe ? 'print:break-before-page print-elaborado-page print:mt-0 print:pt-2' : 'recipe-dish-container print:break-before-auto print:mt-0'} px-3 py-2 relative text-stone-900 font-serif w-[794px] bg-white print:w-full print:block print:h-auto print:min-h-0 print:overflow-visible print:box-border print:text-stone-900 print:static`}
+                    style={{ pageBreakInside: 'avoid' }}
                   >
                     <div className="z-10 w-full print:block print:h-auto print:overflow-visible">
                 <div className="recipe-dish-header border-b border-orange-200 pb-2 mb-2 flex justify-between items-start print:block print:break-before-auto print:h-auto print:min-h-0 print:overflow-visible print:mb-2 print:pb-2">
