@@ -5,6 +5,7 @@ import { useToast } from '../context/ToastContext';
 import { Search, ShoppingCart, Plus, Trash2, Calculator, Printer, User, Calendar, CheckSquare, Square, CheckCircle, ListFilter, Trash, FolderOpen, PlusCircle, X, ArrowLeft, AlertCircle, MessageSquare, Eye, PackagePlus, FileText, Lock, Unlock, Clock, AlertTriangle, ChefHat, ChevronDown, ChevronUp, Undo2, CalendarDays, CalendarCheck, Sparkles, ArrowRight, Archive } from 'lucide-react';
 import MenuTile from '../components/MenuTile';
 import ArchivedOrdersModal from '../components/ArchivedOrdersModal';
+import TeacherOrderHistoryModal from '../components/TeacherOrderHistoryModal';
 import { generatePDF } from '../utils/pdf';
 import { canViewItem } from '../utils/visibility';
 import { checkOrderCutoffStatus, DAYS_OF_WEEK, CutoffStatus, WeeklyCycle, getWeeklyCycles, isOrderInCurrentWeek, getOrderPlannedCycle, isOrderPlannedForCycle } from '../utils/orderCutoff';
@@ -720,6 +721,7 @@ export default function Orders() {
   // Modal para que Compras confirme la eliminación de pedidos de esta semana
   const [showConfirmDeleteWeekModal, setShowConfirmDeleteWeekModal] = useState(false);
   const [showArchivedOrdersModal, setShowArchivedOrdersModal] = useState(false);
+  const [showTeacherOrderHistoryModal, setShowTeacherOrderHistoryModal] = useState(false);
 
   // User's saved orders (sorted newest first)
   const mySavedOrders = useMemo(() => {
@@ -2210,6 +2212,29 @@ export default function Orders() {
               </span>
             )}
           </button>
+
+          {/* Botón 5: Historial de pedidos organizados por días (Accesible para TODOS los docentes) */}
+          <button
+            type="button"
+            onClick={() => setShowTeacherOrderHistoryModal(true)}
+            className="flex flex-col items-center text-center transition-all focus:outline-none cursor-pointer hover:-translate-y-1 group"
+            title="Consultar tu historial completo de pedidos organizados por días con previsualización e impresión"
+          >
+            <MenuTile
+              label="HISTORIAL"
+              icon="historial"
+              className="w-32 h-32 md:w-36 md:h-36 group-hover:scale-105 transition-transform"
+            />
+            <span className="font-bold text-stone-800 text-sm sm:text-base mt-3.5 group-hover:text-teal-700 transition-colors">
+              Historial de pedidos
+            </span>
+            <span className="text-xs text-stone-500 max-w-[150px] leading-snug mt-0.5 text-center">
+              Organizado por días
+            </span>
+            <span className="mt-2 inline-flex items-center justify-center text-center px-2.5 py-0.5 rounded-full text-[11px] font-bold leading-none bg-indigo-50 text-indigo-700 border border-indigo-200">
+              Previsualizar e imprimir
+            </span>
+          </button>
         </div>
 
         {/* Modal de confirmación si ya tiene pedido guardado al pulsar "Iniciar nuevo pedido" */}
@@ -2522,24 +2547,36 @@ export default function Orders() {
           </div>
         </div>
 
-        {/* Tab Switcher */}
-        <div className="flex bg-stone-100 p-1 rounded-xl border border-stone-200">
+        {/* Tab Switcher & Quick History Access */}
+        <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={() => setActiveTab('create')}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all flex items-center gap-2 ${activeTab === 'create' ? 'bg-white text-teal-800 shadow-sm' : 'text-stone-600 hover:text-stone-950'}`}
+            type="button"
+            onClick={() => setShowTeacherOrderHistoryModal(true)}
+            className="px-3.5 py-2 text-xs font-bold rounded-xl border border-stone-200 bg-white hover:bg-teal-50/70 text-stone-700 hover:text-teal-900 transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
+            title="Abrir historial de pedidos organizados por días"
           >
-            <ShoppingCart size={16} />
-            Crear Mi Pedido
+            <CalendarDays size={15} className="text-teal-600" />
+            <span>Historial por días</span>
           </button>
-          {canConsolidate && (
+
+          <div className="flex bg-stone-100 p-1 rounded-xl border border-stone-200">
             <button
-              onClick={() => setActiveTab('consolidate')}
-              className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all flex items-center gap-2 ${activeTab === 'consolidate' ? 'bg-white text-teal-800 shadow-sm' : 'text-stone-600 hover:text-stone-950'}`}
+              onClick={() => setActiveTab('create')}
+              className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all flex items-center gap-2 ${activeTab === 'create' ? 'bg-white text-teal-800 shadow-sm' : 'text-stone-600 hover:text-stone-950'}`}
             >
-              <ListFilter size={16} />
-              Consolidar Pedidos
+              <ShoppingCart size={16} />
+              Crear Mi Pedido
             </button>
-          )}
+            {canConsolidate && (
+              <button
+                onClick={() => setActiveTab('consolidate')}
+                className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all flex items-center gap-2 ${activeTab === 'consolidate' ? 'bg-white text-teal-800 shadow-sm' : 'text-stone-600 hover:text-stone-950'}`}
+              >
+                <ListFilter size={16} />
+                Consolidar Pedidos
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -4959,7 +4996,7 @@ export default function Orders() {
         </div>
       )}
 
-      {/* Modal de Historial de Pedidos Consolidados y Archivados */}
+      {/* Modal de Historial de Pedidos Consolidados y Archivados (Compras) */}
       <ArchivedOrdersModal
         isOpen={showArchivedOrdersModal}
         onClose={() => setShowArchivedOrdersModal(false)}
@@ -4968,6 +5005,19 @@ export default function Orders() {
         menus={menus}
         settings={settings}
         canManage={canConsolidate}
+      />
+
+      {/* Modal de Historial de Pedidos del Profesorado Organizado por Días con Previsualización e Impresión */}
+      <TeacherOrderHistoryModal
+        isOpen={showTeacherOrderHistoryModal}
+        onClose={() => setShowTeacherOrderHistoryModal(false)}
+        currentUser={appUser}
+        allUsers={users}
+        recipes={recipes}
+        ingredients={ingredients}
+        menus={menus}
+        settings={settings}
+        activeOrders={orders}
       />
     </div>
   );

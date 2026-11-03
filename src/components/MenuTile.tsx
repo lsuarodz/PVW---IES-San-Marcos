@@ -12,7 +12,8 @@ export type MenuTileIconType =
   | 'anterior'
   | 'nuevo'
   | 'consolidar'
-  | 'planificar';
+  | 'planificar'
+  | 'historial';
 
 export interface MenuTileProps {
   label: string;
@@ -241,6 +242,23 @@ export default function MenuTile({
             <line x1="8" y1="2" x2="8" y2="6" />
             <line x1="3" y1="9.5" x2="21" y2="9.5" />
             <polyline points="8 15 11 17 17 12" />
+          </g>
+        );
+
+      case 'historial':
+        return (
+          <g
+            transform="translate(29, 18) scale(1.75)"
+            stroke={iconColor}
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            fill="none"
+          >
+            {/* Clock history with counter-clockwise rotation */}
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l3 3" />
           </g>
         );
 
