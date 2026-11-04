@@ -26,6 +26,8 @@ import {
   Layers,
   ArrowRight
 } from 'lucide-react';
+import PlanOrderToFutureWeekModal from './PlanOrderToFutureWeekModal';
+import { WeeklyCycle } from '../utils/orderCutoff';
 
 interface TeacherOrderHistoryModalProps {
   isOpen: boolean;
@@ -37,6 +39,12 @@ interface TeacherOrderHistoryModalProps {
   menus: Menu[];
   settings: AppSettings | null;
   activeOrders: Order[];
+  futureCycles?: WeeklyCycle[];
+  onPlanFutureOrder?: (
+    sourceOrder: Order | ArchivedOrder,
+    targetCycle: WeeklyCycle,
+    openInEditor: boolean
+  ) => Promise<void>;
 }
 
 interface EnrichedOrderItem {
@@ -89,6 +97,8 @@ export default function TeacherOrderHistoryModal({
   menus,
   settings,
   activeOrders,
+  futureCycles,
+  onPlanFutureOrder,
 }: TeacherOrderHistoryModalProps) {
   const { showToast } = useToast();
   const [archivedOrders, setArchivedOrders] = useState<ArchivedOrder[]>([]);
@@ -103,6 +113,9 @@ export default function TeacherOrderHistoryModal({
   const [previewingOrder, setPreviewingOrder] = useState<Order | null>(null);
   const [isExportingPDF, setIsExportingPDF] = useState(false);
   const printPreviewRef = useRef<HTMLDivElement>(null);
+
+  // Planificar pedido a semana posterior
+  const [orderToPlan, setOrderToPlan] = useState<Order | ArchivedOrder | null>(null);
 
   // Despliegue de días
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
@@ -728,6 +741,11 @@ export default function TeacherOrderHistoryModal({
                                     <User size={12} className="text-teal-600" />
                                     {order.userName}
                                   </span>
+                                  {order.isEvent && (
+                                    <span className="text-[10px] font-bold text-purple-900 bg-purple-100 border border-purple-300 px-2 py-0.5 rounded-full uppercase tracking-wide flex items-center gap-1">
+                                      <Sparkles size={10} className="text-purple-700" /> Evento: {order.eventName || 'Especial'}
+                                    </span>
+                                  )}
                                   {order.weekLabel && (
                                     <span className="text-stone-400">· Semana: {order.weekLabel}</span>
                                   )}
@@ -769,8 +787,20 @@ export default function TeacherOrderHistoryModal({
                                 </div>
                               </div>
 
-                              {/* Acciones del pedido: Previsualizar e Imprimir */}
+                              {/* Acciones del pedido: Planificar a futuro, Previsualizar e Imprimir */}
                               <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+                                {onPlanFutureOrder && futureCycles && futureCycles.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setOrderToPlan(order)}
+                                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                                    title="Planificar este pedido para una semana posterior"
+                                  >
+                                    <CalendarDays size={14} className="text-indigo-700" />
+                                    <span>Planificar a futuro</span>
+                                  </button>
+                                )}
+
                                 <button
                                   type="button"
                                   onClick={() => setPreviewingOrder(order)}
@@ -842,6 +872,17 @@ export default function TeacherOrderHistoryModal({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {onPlanFutureOrder && futureCycles && futureCycles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderToPlan(previewingOrder)}
+                    className="px-3.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                    title="Planificar este pedido para una semana posterior"
+                  >
+                    <CalendarDays size={14} className="text-indigo-700" />
+                    <span>Planificar a futuro</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handlePrintOrder(previewingOrder)}
@@ -928,6 +969,11 @@ export default function TeacherOrderHistoryModal({
                     <span className="font-bold text-stone-900 mt-0.5 block truncate">
                       {previewingOrder.title}
                     </span>
+                    {previewingOrder.isEvent && (
+                      <span className="inline-block mt-0.5 text-[9px] font-bold text-purple-900 bg-purple-100 border border-purple-200 px-1.5 py-0.2 rounded">
+                        Evento: {previewingOrder.eventName || 'Especial'}
+                      </span>
+                    )}
                   </div>
                   <div>
                     <span className="text-[9.5px] font-bold text-stone-400 uppercase tracking-wider block">
@@ -1206,6 +1252,18 @@ export default function TeacherOrderHistoryModal({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal para planificar el pedido a una semana posterior */}
+      {orderToPlan && onPlanFutureOrder && futureCycles && (
+        <PlanOrderToFutureWeekModal
+          isOpen={Boolean(orderToPlan)}
+          onClose={() => setOrderToPlan(null)}
+          order={orderToPlan}
+          futureCycles={futureCycles}
+          activeOrders={activeOrders}
+          onConfirmPlan={onPlanFutureOrder}
+        />
       )}
     </div>
   );

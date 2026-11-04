@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { ArchivedOrder, Recipe, Ingredient, Menu, AppSettings } from '../types';
+import { Order, ArchivedOrder, Recipe, Ingredient, Menu, AppSettings } from '../types';
 import { useToast } from '../context/ToastContext';
 import { generatePDF } from '../utils/pdf';
+import { WeeklyCycle } from '../utils/orderCutoff';
+import PlanOrderToFutureWeekModal from './PlanOrderToFutureWeekModal';
 import {
   Archive,
   X,
@@ -11,6 +13,7 @@ import {
   RotateCcw,
   Search,
   Calendar,
+  CalendarDays,
   User,
   Calculator,
   ChevronDown,
@@ -18,7 +21,8 @@ import {
   FolderOpen,
   MessageSquare,
   CheckCircle,
-  AlertCircle
+  AlertCircle,
+  Sparkles
 } from 'lucide-react';
 
 interface ArchivedOrdersModalProps {
@@ -29,6 +33,13 @@ interface ArchivedOrdersModalProps {
   menus: Menu[];
   settings: AppSettings | null;
   canManage?: boolean;
+  futureCycles?: WeeklyCycle[];
+  activeOrders?: Order[];
+  onPlanFutureOrder?: (
+    sourceOrder: Order | ArchivedOrder,
+    targetCycle: WeeklyCycle,
+    openInEditor: boolean
+  ) => Promise<void>;
 }
 
 interface TeacherIngredient {
@@ -73,7 +84,10 @@ export default function ArchivedOrdersModal({
   ingredients,
   menus,
   settings,
-  canManage = true
+  canManage = true,
+  futureCycles,
+  activeOrders = [],
+  onPlanFutureOrder
 }: ArchivedOrdersModalProps) {
   const { showToast } = useToast();
   const [archivedOrders, setArchivedOrders] = useState<ArchivedOrder[]>([]);
@@ -83,6 +97,9 @@ export default function ArchivedOrdersModal({
   const [isPrinting, setIsPrinting] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const [showOriginalOrders, setShowOriginalOrders] = useState(false);
+
+  // Planificar pedido histórico a semana posterior
+  const [orderToPlan, setOrderToPlan] = useState<Order | ArchivedOrder | null>(null);
 
   const printRef = useRef<HTMLDivElement>(null);
 
@@ -690,6 +707,11 @@ export default function ArchivedOrdersModal({
                                   <span className="uppercase tracking-wider text-stone-950 font-black truncate">
                                     DOCENTE: {formattedName}
                                   </span>
+                                  {matchingOrder?.isEvent && (
+                                    <span className="text-[10px] font-bold text-purple-900 bg-purple-100 border border-purple-300 px-1.5 py-0.2 rounded inline-flex items-center gap-1 shrink-0">
+                                      <Sparkles size={9} className="text-purple-700" /> Evento: {matchingOrder.eventName || 'Especial'}
+                                    </span>
+                                  )}
                                   {justification && (
                                     <span className="text-[10px] text-stone-600 font-normal italic truncate">
                                       {justification}
@@ -699,23 +721,34 @@ export default function ArchivedOrdersModal({
                                     ({teacherItems.length} {teacherItems.length === 1 ? 'producto' : 'productos'})
                                   </span>
                                 </div>
-                                <div className="flex items-center gap-3 shrink-0">
-                                  <span className="text-xs font-black text-stone-900 whitespace-nowrap">
-                                    Subtotal: {teacherTotal.toFixed(2)} €
-                                  </span>
-                                  {canManage && matchingOrder && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRestoreOrder(matchingOrder)}
-                                      disabled={isRestoring}
-                                      className="px-2 py-0.5 bg-white hover:bg-amber-50 text-amber-900 border border-stone-300 hover:border-amber-400 rounded text-[10px] font-bold transition-colors inline-flex items-center gap-1 shadow-2xs"
-                                      title="Restaurar el pedido de este profesor a pedidos activos"
-                                    >
-                                      <RotateCcw size={10} className="text-amber-700" />
-                                      <span>Restaurar</span>
-                                    </button>
-                                  )}
-                                </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="text-xs font-black text-stone-900 whitespace-nowrap mr-1">
+                                      Subtotal: {teacherTotal.toFixed(2)} €
+                                    </span>
+                                    {matchingOrder && onPlanFutureOrder && futureCycles && futureCycles.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setOrderToPlan(matchingOrder)}
+                                        className="px-2 py-0.5 bg-white hover:bg-indigo-50 text-indigo-900 border border-stone-300 hover:border-indigo-400 rounded text-[10px] font-bold transition-colors inline-flex items-center gap-1 shadow-2xs cursor-pointer"
+                                        title="Planificar el pedido de este docente para una semana posterior"
+                                      >
+                                        <CalendarDays size={10} className="text-indigo-700" />
+                                        <span>Planificar</span>
+                                      </button>
+                                    )}
+                                    {canManage && matchingOrder && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRestoreOrder(matchingOrder)}
+                                        disabled={isRestoring}
+                                        className="px-2 py-0.5 bg-white hover:bg-amber-50 text-amber-900 border border-stone-300 hover:border-amber-400 rounded text-[10px] font-bold transition-colors inline-flex items-center gap-1 shadow-2xs"
+                                        title="Restaurar el pedido de este profesor a pedidos activos"
+                                      >
+                                        <RotateCcw size={10} className="text-amber-700" />
+                                        <span>Restaurar</span>
+                                      </button>
+                                    )}
+                                  </div>
                               </div>
                             </td>
                           </tr>
@@ -801,18 +834,31 @@ export default function ArchivedOrdersModal({
                               {o.userName} · {new Date(o.createdAt).toLocaleDateString('es-ES')}
                             </p>
                           </div>
-                          {canManage && (
-                            <button
-                              type="button"
-                              onClick={() => handleRestoreOrder(o)}
-                              disabled={isRestoring}
-                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
-                              title="Restaurar este pedido a pedidos activos"
-                            >
-                              <RotateCcw size={10} />
-                              Restaurar
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onPlanFutureOrder && futureCycles && futureCycles.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setOrderToPlan(o)}
+                                className="px-2 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-stone-300 hover:border-indigo-300 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
+                                title="Planificar este pedido para una semana posterior"
+                              >
+                                <CalendarDays size={10} className="text-indigo-700" />
+                                <span>Planificar</span>
+                              </button>
+                            )}
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreOrder(o)}
+                                disabled={isRestoring}
+                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                title="Restaurar este pedido a pedidos activos"
+                              >
+                                <RotateCcw size={10} />
+                                <span>Restaurar</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="text-[11px] text-stone-600 pt-1 border-t border-stone-100 flex justify-between">
                           <span>{o.items.length} artículos en pedido</span>
@@ -995,6 +1041,18 @@ export default function ArchivedOrdersModal({
           </div>
         </div>
       </div>
+
+      {/* Modal para planificar el pedido a una semana posterior */}
+      {orderToPlan && onPlanFutureOrder && futureCycles && (
+        <PlanOrderToFutureWeekModal
+          isOpen={Boolean(orderToPlan)}
+          onClose={() => setOrderToPlan(null)}
+          order={orderToPlan}
+          futureCycles={futureCycles}
+          activeOrders={activeOrders}
+          onConfirmPlan={onPlanFutureOrder}
+        />
+      )}
     </div>
   );
 }

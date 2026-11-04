@@ -171,6 +171,8 @@ export interface Order {
   targetCycleEndDate?: string;
   weekLabel?: string;
   isFuturePlan?: boolean;
+  isEvent?: boolean;
+  eventName?: string;
 }
 
 export interface ArchivedOrder extends Order {

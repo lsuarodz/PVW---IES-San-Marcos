@@ -4,26 +4,47 @@ import { Ingredient, Recipe, RecipeIngredient, Menu, ExtraConcept } from '../typ
 export const calculateRecipeTotalCost = (
   recipeIngredients: RecipeIngredient[],
   allIngredients: Ingredient[],
-  allRecipes: Recipe[]
+  allRecipes: Recipe[],
+  visited: Set<string> = new Set()
 ): number => {
-  return recipeIngredients.reduce((total, ri) => {
+  if (!recipeIngredients || !Array.isArray(recipeIngredients)) return 0;
+
+  const rawSum = recipeIngredients.reduce((total, ri) => {
+    if (!ri || !ri.ingredientId) return total;
+    const qty = Number(ri.quantity) || 0;
+    if (qty <= 0) return total;
+
     // Buscamos si es un ingrediente normal
     const ing = allIngredients.find(i => i.id === ri.ingredientId);
     if (ing) {
-      return total + (ing.costPerUnit * (Number(ri.quantity) || 0));
+      const cpu = typeof ing.costPerUnit === 'number' && !isNaN(ing.costPerUnit) ? ing.costPerUnit : 0;
+      return total + (cpu * qty);
     }
-    // Si no es un ingrediente, podría ser un sub-escandallo (receta dentro de receta)
+
+    // Si no es un ingrediente, podría ser un sub-escandallo (receta/elaborado dentro de receta)
     const subRecipe = allRecipes.find(r => r.id === ri.ingredientId);
-    if (subRecipe) {
-      if (ri.usePortions && subRecipe.portions) {
-        const costPerServing = subRecipe.totalCost / subRecipe.portions;
-        return total + (costPerServing * (Number(ri.quantity) || 0));
+    if (subRecipe && !visited.has(subRecipe.id)) {
+      const nextVisited = new Set(visited);
+      nextVisited.add(subRecipe.id);
+
+      let subCost = typeof subRecipe.totalCost === 'number' && !isNaN(subRecipe.totalCost) ? subRecipe.totalCost : 0;
+      // Si el elaborado se guardó con coste 0 o no calculado, lo calculamos recursivamente
+      if (subCost <= 0 && subRecipe.ingredients && subRecipe.ingredients.length > 0) {
+        subCost = calculateRecipeTotalCost(subRecipe.ingredients, allIngredients, allRecipes, nextVisited);
       }
-      const unitCost = subRecipe.totalCost / (subRecipe.yieldQuantity || 1);
-      return total + (unitCost * (Number(ri.quantity) || 0));
+
+      if (ri.usePortions && subRecipe.portions && Number(subRecipe.portions) > 0) {
+        const costPerServing = subCost / Number(subRecipe.portions);
+        return total + (costPerServing * qty);
+      }
+      const divisor = (subRecipe.yieldQuantity && Number(subRecipe.yieldQuantity) > 0) ? Number(subRecipe.yieldQuantity) : 1;
+      const unitCost = subCost / divisor;
+      return total + (unitCost * qty);
     }
     return total;
   }, 0);
+
+  return Number(rawSum.toFixed(2));
 };
 
 // Extrae todos los alérgenos únicos de una receta

@@ -630,6 +630,10 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
 
     const mainScaleFactor = mainBasePortions > 0 ? actualTarget / mainBasePortions : 1;
 
+    const mainBaseCost = (typeof mainRecipe.totalCost === 'number' && mainRecipe.totalCost > 0)
+      ? mainRecipe.totalCost
+      : calculateRecipeTotalCost(mainRecipe.ingredients || [], ingredients, recipes);
+
     // Receta principal escalada proporcionalmente
     const scaledMain: Recipe = {
       ...mainRecipe,
@@ -637,7 +641,7 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
         ? (mainRecipe.portions ? actualTarget : null)
         : actualTarget,
       yieldQuantity: mainRecipe.yieldQuantity ? Number((Number(mainRecipe.yieldQuantity) * mainScaleFactor).toFixed(3)) : null,
-      totalCost: Number((mainRecipe.totalCost * mainScaleFactor).toFixed(2)),
+      totalCost: Number((mainBaseCost * mainScaleFactor).toFixed(2)),
       ingredients: (mainRecipe.ingredients || []).map(ri => ({
         ...ri,
         quantity: Number((Number(ri.quantity || 0) * mainScaleFactor).toFixed(4))
@@ -694,11 +698,15 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
 
         const subScaleFactor = baseSubYield > 0 ? item.requiredQty / baseSubYield : mainScaleFactor;
 
+        const subBaseCost = (typeof found.totalCost === 'number' && found.totalCost > 0)
+          ? found.totalCost
+          : calculateRecipeTotalCost(found.ingredients || [], ingredients, recipes);
+
         const scaledSub: Recipe = {
           ...found,
           portions: found.portions ? Number((Number(found.portions) * subScaleFactor).toFixed(2)) : null,
           yieldQuantity: Number(item.requiredQty.toFixed(3)),
-          totalCost: Number((found.totalCost * subScaleFactor).toFixed(2)),
+          totalCost: Number((subBaseCost * subScaleFactor).toFixed(2)),
           ingredients: (found.ingredients || []).map(sri => ({
             ...sri,
             quantity: Number((Number(sri.quantity || 0) * subScaleFactor).toFixed(4))
@@ -2413,27 +2421,67 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
               const scaleFactor = item.scaleFactor;
               const isScaled = Math.abs(scaleFactor - 1) > 0.001;
 
-              const totals = printingRecipe.ingredients.reduce(
-                (acc, ri) => {
-                  const ing = ingredients.find(i => i.id === ri.ingredientId);
-                  const subRecipe = recipes.find(r => r.id === ri.ingredientId);
-                  const unit = ri.usePortions ? 'ud' : (ing ? ing.unit : (subRecipe ? subRecipe.yieldUnit || 'ud' : 'ud'));
-                  const isWeightOrVolume = unit !== 'ud' && unit !== 'unidad';
-                  const gross = Number(ri.quantity) || 0;
-                  const waste = ing?.wastePercentage || 0;
-                  const net = waste === 100 ? 0 : (waste > 0 ? gross * (1 - waste / 100) : gross);
+              const ingredientsWithCosts = (printingRecipe.ingredients || []).map(ri => {
+                const ing = ingredients.find(i => i.id === ri.ingredientId);
+                const subRecipe = recipes.find(r => r.id === ri.ingredientId);
+                const name = ing ? ing.nameES : (subRecipe ? subRecipe.nameES : 'Desconocido');
+                const unit = ri.usePortions ? 'ud' : (ing ? ing.unit : (subRecipe ? subRecipe.yieldUnit || 'ud' : 'ud'));
+                const isWeightOrVolume = unit !== 'ud' && unit !== 'unidad';
+                const gross = Number(ri.quantity) || 0;
+                const waste = ing?.wastePercentage || 0;
+                const net = waste === 100 ? 0 : (waste > 0 ? gross * (1 - waste / 100) : gross);
 
-                  if (isWeightOrVolume) {
-                    acc.grossWeightKg += gross;
-                    acc.netWeightKg += net;
+                let realCostPerUnit = 0;
+                if (ing) {
+                  realCostPerUnit = typeof ing.costPerUnit === 'number' && !isNaN(ing.costPerUnit) ? ing.costPerUnit : 0;
+                } else if (subRecipe) {
+                  let subTotal = (typeof subRecipe.totalCost === 'number' && subRecipe.totalCost > 0)
+                    ? subRecipe.totalCost
+                    : calculateRecipeTotalCost(subRecipe.ingredients || [], ingredients, recipes);
+                  if (ri.usePortions && subRecipe.portions && Number(subRecipe.portions) > 0) {
+                    realCostPerUnit = subTotal / Number(subRecipe.portions);
                   } else {
-                    acc.grossUnits += gross;
-                    acc.netUnits += net;
+                    const div = (subRecipe.yieldQuantity && Number(subRecipe.yieldQuantity) > 0) ? Number(subRecipe.yieldQuantity) : 1;
+                    realCostPerUnit = subTotal / div;
                   }
+                }
+                const itemTotalCost = realCostPerUnit * gross;
+
+                return {
+                  ri,
+                  ing,
+                  subRecipe,
+                  name,
+                  unit,
+                  isWeightOrVolume,
+                  gross,
+                  waste,
+                  net,
+                  realCostPerUnit,
+                  itemTotalCost
+                };
+              });
+
+              const totals = ingredientsWithCosts.reduce(
+                (acc, row) => {
+                  if (row.isWeightOrVolume) {
+                    acc.grossWeightKg += row.gross;
+                    acc.netWeightKg += row.net;
+                  } else {
+                    acc.grossUnits += row.gross;
+                    acc.netUnits += row.net;
+                  }
+                  acc.calculatedTotalCost += row.itemTotalCost;
                   return acc;
                 },
-                { grossWeightKg: 0, netWeightKg: 0, grossUnits: 0, netUnits: 0 }
+                { grossWeightKg: 0, netWeightKg: 0, grossUnits: 0, netUnits: 0, calculatedTotalCost: 0 }
               );
+
+              const displayTotalCost = totals.calculatedTotalCost > 0
+                ? Number(totals.calculatedTotalCost.toFixed(2))
+                : (typeof printingRecipe.totalCost === 'number' && printingRecipe.totalCost > 0
+                    ? Number(printingRecipe.totalCost.toFixed(2))
+                    : Number(calculateRecipeTotalCost(printingRecipe.ingredients || [], ingredients, recipes).toFixed(2)));
 
               return (
                 <React.Fragment key={printingRecipe.id + '_' + index}>
@@ -2482,21 +2530,39 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                   />
                 </div>
                 
-                <div className="recipe-meta-bar flex flex-wrap items-center gap-x-5 gap-y-1 text-stone-500 text-[9px] font-sans mb-2.5 pb-2 border-b border-stone-100 print:block print:break-before-auto print:h-auto print:min-h-0 print:overflow-visible">
-                    {currentPrintMode !== 'technical' && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-stone-400 uppercase tracking-widest">Coste Total:</span>
-                        <span className="text-teal-700 font-bold text-[10px]">{printingRecipe.totalCost.toFixed(2)} €</span>
-                      </div>
-                    )}
-                    {currentPrintMode !== 'technical' && printingRecipe.portions && printingRecipe.type !== 'elaborado' && Number(printingRecipe.portions) > 0 && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-stone-400 uppercase tracking-widest">Coste/Ración:</span>
-                        <span className="text-teal-700 font-bold text-[10px]">
-                          {(printingRecipe.totalCost / Number(printingRecipe.portions)).toFixed(2)} €
+                <div className="recipe-meta-bar flex flex-wrap items-center gap-x-4 gap-y-1.5 text-stone-500 text-[9px] font-sans mb-2.5 pb-2 border-b border-stone-100 print:block print:break-before-auto print:h-auto print:min-h-0 print:overflow-visible">
+                    {/* Coste Total - Claramente visible y destacado */}
+                    <div className="flex items-center gap-1.5 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200">
+                      <span className="font-bold text-teal-900 uppercase tracking-wider text-[8.5px]">
+                        Coste Total{currentPrintMode === 'technical' ? ' Estimado' : ''}:
+                      </span>
+                      <span className="text-teal-700 font-bold font-mono text-[11px]">{displayTotalCost.toFixed(2)} €</span>
+                    </div>
+
+                    {/* Coste Unitario para platos: Coste/Ración */}
+                    {printingRecipe.type !== 'elaborado' && printingRecipe.portions && Number(printingRecipe.portions) > 0 && (
+                      <div className="flex items-center gap-1.5 bg-stone-50 px-2 py-1 rounded-md border border-stone-200">
+                        <span className="font-bold text-stone-500 uppercase tracking-wider text-[8.5px]">
+                          Coste/Ración{currentPrintMode === 'technical' ? ' Est.' : ''}:
+                        </span>
+                        <span className="text-stone-800 font-bold font-mono text-[10.5px]">
+                          {(displayTotalCost / Number(printingRecipe.portions)).toFixed(2)} €/rac
                         </span>
                       </div>
                     )}
+
+                    {/* Coste Unitario para elaborados: Coste/kg o Coste/ud */}
+                    {printingRecipe.type === 'elaborado' && printingRecipe.yieldQuantity && Number(printingRecipe.yieldQuantity) > 0 && (
+                      <div className="flex items-center gap-1.5 bg-stone-50 px-2 py-1 rounded-md border border-stone-200">
+                        <span className="font-bold text-stone-500 uppercase tracking-wider text-[8.5px]">
+                          Coste/{printingRecipe.yieldUnit || 'kg'}{currentPrintMode === 'technical' ? ' Est.' : ''}:
+                        </span>
+                        <span className="text-stone-800 font-bold font-mono text-[10.5px]">
+                          {(displayTotalCost / Number(printingRecipe.yieldQuantity)).toFixed(2)} €/{printingRecipe.yieldUnit || 'kg'}
+                        </span>
+                      </div>
+                    )}
+
                     {printingRecipe.portions && printingRecipe.type !== 'elaborado' && (
                       <div className="flex items-center gap-1.5">
                         <span className="font-bold text-stone-400 uppercase tracking-widest">Raciones:</span>
@@ -2604,29 +2670,10 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100 font-sans">
-                      {printingRecipe.ingredients.map((ri, idx) => {
-                        const ing = ingredients.find(i => i.id === ri.ingredientId);
-                        const subRecipe = recipes.find(r => r.id === ri.ingredientId);
-                        const name = ing ? ing.nameES : (subRecipe ? subRecipe.nameES : 'Desconocido');
-                        const unit = ri.usePortions ? 'ud' : (ing ? ing.unit : (subRecipe ? subRecipe.yieldUnit || 'ud' : 'ud'));
-                        
-                        let realCostPerUnit = 0;
-                        if (ing) {
-                          realCostPerUnit = ing.costPerUnit;
-                        } else if (subRecipe) {
-                          if (ri.usePortions && subRecipe.portions) {
-                            realCostPerUnit = subRecipe.totalCost / subRecipe.portions;
-                          } else {
-                            realCostPerUnit = subRecipe.totalCost / (subRecipe.yieldQuantity || 1);
-                          }
-                        }
-                        
-                        const gross = Number(ri.quantity) || 0;
-                        const waste = ing?.wastePercentage || 0;
-                        const net = waste === 100 ? 0 : (waste > 0 ? gross * (1 - waste / 100) : gross);
+                      {ingredientsWithCosts.map((rowItem, idx) => {
+                        const { name, unit, gross, waste, net, realCostPerUnit, itemTotalCost, ri } = rowItem;
                         const formattedGross = gross.toFixed(3);
                         const formattedNet = net.toFixed(3);
-                        const itemTotalCost = realCostPerUnit * gross;
 
                         return (
                           <tr key={idx} className="hover:bg-stone-50 print-avoid-break print:break-inside-avoid">
@@ -2647,8 +2694,8 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                             </td>
                             {currentPrintMode !== 'technical' && (
                               <>
-                                <td className="py-2.5 px-2 text-right text-stone-500 whitespace-nowrap">{realCostPerUnit.toFixed(2)} €</td>
-                                <td className="py-2.5 px-2 text-right font-bold text-stone-800 whitespace-nowrap">{itemTotalCost.toFixed(2)} €</td>
+                                <td className="py-2.5 px-2 text-right text-stone-500 whitespace-nowrap font-mono">{realCostPerUnit.toFixed(2)} €</td>
+                                <td className="py-2.5 px-2 text-right font-bold text-stone-800 whitespace-nowrap font-mono">{itemTotalCost.toFixed(2)} €</td>
                               </>
                             )}
                           </tr>
@@ -2667,6 +2714,14 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                             </td>
                             <td className="py-2 px-2 text-right font-mono text-teal-800 font-bold whitespace-nowrap bg-teal-50/50">
                               {totals.netWeightKg > 0 ? `${totals.netWeightKg.toFixed(3)} kg` : (totals.netUnits > 0 ? `${totals.netUnits.toFixed(3)} ud` : '-')}
+                            </td>
+                          </tr>
+                          <tr className="border-t border-stone-200 text-[9.5px] print-avoid-split print:break-inside-avoid bg-stone-50/60">
+                            <td colSpan={2} className="py-1.5 px-2 uppercase tracking-wider text-[8.5px] font-bold text-stone-500">
+                              Coste Total Estimado de Materias Primas:
+                            </td>
+                            <td colSpan={2} className="py-1.5 px-2 text-right font-mono font-bold text-teal-800 text-[11px]">
+                              {displayTotalCost.toFixed(2)} €
                             </td>
                           </tr>
                           {printingRecipe.portions && printingRecipe.type !== 'elaborado' && Number(printingRecipe.portions) > 0 && totals.netWeightKg > 0 && (
@@ -2692,11 +2747,11 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                             <td className="py-2 px-2 text-right font-mono text-teal-800 font-bold whitespace-nowrap bg-teal-50/50">
                               {totals.netWeightKg > 0 ? `${totals.netWeightKg.toFixed(3)} kg` : (totals.netUnits > 0 ? `${totals.netUnits.toFixed(3)} ud` : '-')}
                             </td>
-                            <td className="py-2 px-2 text-right uppercase tracking-wider text-[9px] text-stone-400">
+                            <td className="py-2 px-2 text-right uppercase tracking-wider text-[9px] text-stone-600 font-bold">
                               Total Coste
                             </td>
-                            <td className="py-2 px-2 text-right text-teal-700 text-sm whitespace-nowrap font-bold">
-                              {printingRecipe.totalCost.toFixed(2)} €
+                            <td className="py-2 px-2 text-right text-teal-700 text-sm whitespace-nowrap font-bold font-mono">
+                              {displayTotalCost.toFixed(2)} €
                             </td>
                           </tr>
                           {printingRecipe.portions && printingRecipe.type !== 'elaborado' && Number(printingRecipe.portions) > 0 && (
@@ -2710,11 +2765,30 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                               <td className="py-1 px-2 text-right font-mono font-bold text-stone-800 whitespace-nowrap bg-teal-50/50">
                                 {totals.netWeightKg > 0 ? `${((totals.netWeightKg / Number(printingRecipe.portions)) * 1000).toFixed(1)} g` : '-'}
                               </td>
-                              <td className="py-1 px-2 text-right text-stone-500 uppercase tracking-wider">
+                              <td className="py-1 px-2 text-right text-stone-500 uppercase tracking-wider font-semibold">
                                 Coste/rac:
                               </td>
-                              <td className="py-1 px-2 text-right font-bold text-stone-800 whitespace-nowrap">
-                                {(printingRecipe.totalCost / Number(printingRecipe.portions)).toFixed(2)} €
+                              <td className="py-1 px-2 text-right font-bold text-stone-800 whitespace-nowrap font-mono">
+                                {(displayTotalCost / Number(printingRecipe.portions)).toFixed(2)} €
+                              </td>
+                            </tr>
+                          )}
+                          {printingRecipe.type === 'elaborado' && printingRecipe.yieldQuantity && Number(printingRecipe.yieldQuantity) > 0 && (
+                            <tr className="border-t border-stone-100 font-sans text-[9px] print-avoid-split print:break-inside-avoid">
+                              <td colSpan={2} className="py-1 px-2 text-right text-stone-500 uppercase tracking-wider">
+                                Por {printingRecipe.yieldUnit || 'kg'} ({printingRecipe.yieldQuantity} {printingRecipe.yieldUnit || 'kg'}):
+                              </td>
+                              <td className="py-1 px-2 text-right font-mono text-stone-600 whitespace-nowrap">
+                                {totals.grossWeightKg > 0 ? `${(totals.grossWeightKg / Number(printingRecipe.yieldQuantity)).toFixed(3)} ${printingRecipe.yieldUnit || 'kg'}` : '-'}
+                              </td>
+                              <td className="py-1 px-2 text-right font-mono font-bold text-stone-800 whitespace-nowrap bg-teal-50/50">
+                                {totals.netWeightKg > 0 ? `${(totals.netWeightKg / Number(printingRecipe.yieldQuantity)).toFixed(3)} ${printingRecipe.yieldUnit || 'kg'}` : '-'}
+                              </td>
+                              <td className="py-1 px-2 text-right text-stone-500 uppercase tracking-wider font-semibold">
+                                Coste/{printingRecipe.yieldUnit || 'kg'}:
+                              </td>
+                              <td className="py-1 px-2 text-right font-bold text-stone-800 whitespace-nowrap font-mono">
+                                {(displayTotalCost / Number(printingRecipe.yieldQuantity)).toFixed(2)} €
                               </td>
                             </tr>
                           )}
@@ -2724,50 +2798,50 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
                   </table>
                 </div>
 
-                {currentPrintMode === 'costing' && (
-                  <div className="mt-2 p-4 rounded-xl bg-stone-50 border border-orange-200 print-avoid-split print-avoid-break font-sans print:break-inside-avoid print:break-before-auto">
-                    <h4 className="text-[10px] font-bold uppercase tracking-[0.2em] text-stone-800 mb-2.5 border-b border-stone-200 pb-1">
-                      Resumen Económico y Rendimientos
+                {currentPrintMode !== 'technical' && (
+                  <div className="mt-2 p-3.5 rounded-xl bg-stone-50 border border-orange-200 print-avoid-split print-avoid-break font-sans print:break-inside-avoid print:break-before-auto">
+                    <h4 className="text-[10px] font-bold uppercase tracking-[0.2em] text-stone-800 mb-2 border-b border-stone-200 pb-1 flex items-center justify-between">
+                      <span>Resumen Económico y Rendimientos</span>
+                      <span className="text-[8.5px] font-bold text-teal-800 bg-teal-100/70 border border-teal-200 px-2 py-0.5 rounded uppercase">
+                        {printingRecipe.type === 'elaborado' ? 'Elaborado Base' : 'Plato Principal'}
+                      </span>
                     </h4>
-                    <div className="grid grid-cols-3 gap-3 text-[10px]">
-                      <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
-                        <span className="text-[8.5px] uppercase tracking-wider text-stone-400 font-semibold block">Coste Total Materias Primas</span>
-                        <span className="text-sm font-bold text-teal-700 mt-0.5 block">{printingRecipe.totalCost.toFixed(2)} €</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[10px]">
+                      <div className="bg-white p-2.5 rounded-lg border border-teal-200 shadow-2xs print-avoid-split print:break-inside-avoid">
+                        <span className="text-[8px] uppercase tracking-wider text-teal-800 font-bold block">Coste Total Materias Primas</span>
+                        <span className="text-base font-bold text-teal-700 mt-0.5 block font-mono">{displayTotalCost.toFixed(2)} €</span>
                       </div>
-                      {printingRecipe.portions && printingRecipe.type !== 'elaborado' && Number(printingRecipe.portions) > 0 && (
+                      {printingRecipe.type !== 'elaborado' && printingRecipe.portions && Number(printingRecipe.portions) > 0 ? (
                         <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
-                          <span className="text-[8.5px] uppercase tracking-wider text-stone-400 font-semibold block">Coste Unitario por Ración</span>
-                          <span className="text-sm font-bold text-stone-800 mt-0.5 block">{(printingRecipe.totalCost / Number(printingRecipe.portions)).toFixed(2)} €</span>
+                          <span className="text-[8px] uppercase tracking-wider text-stone-400 font-semibold block">Coste Unitario por Ración</span>
+                          <span className="text-sm font-bold text-stone-800 mt-0.5 block font-mono">
+                            {(displayTotalCost / Number(printingRecipe.portions)).toFixed(2)} € / rac
+                          </span>
                         </div>
-                      )}
+                      ) : printingRecipe.type === 'elaborado' && printingRecipe.yieldQuantity && Number(printingRecipe.yieldQuantity) > 0 ? (
+                        <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
+                          <span className="text-[8px] uppercase tracking-wider text-stone-400 font-semibold block">Coste por {printingRecipe.yieldUnit || 'kg'}</span>
+                          <span className="text-sm font-bold text-stone-800 mt-0.5 block font-mono">
+                            {(displayTotalCost / Number(printingRecipe.yieldQuantity)).toFixed(2)} € / {printingRecipe.yieldUnit || 'kg'}
+                          </span>
+                        </div>
+                      ) : null}
                       <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
-                        <span className="text-[8.5px] uppercase tracking-wider text-stone-400 font-semibold block">Peso Bruto Total</span>
+                        <span className="text-[8px] uppercase tracking-wider text-stone-400 font-semibold block">Peso Bruto Total</span>
                         <span className="text-sm font-bold text-stone-800 mt-0.5 block font-mono">
-                          {totals.grossWeightKg > 0 ? `${totals.grossWeightKg.toFixed(3)} kg` : '-'}
+                          {totals.grossWeightKg > 0 ? `${totals.grossWeightKg.toFixed(3)} kg` : (totals.grossUnits > 0 ? `${totals.grossUnits.toFixed(3)} ud` : '-')}
                         </span>
                       </div>
-                      <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
-                        <span className="text-[8.5px] uppercase tracking-wider text-teal-800 font-semibold block">Peso Neto Total</span>
+                      <div className="bg-white p-2.5 rounded-lg border border-teal-100 print-avoid-split print:break-inside-avoid">
+                        <span className="text-[8px] uppercase tracking-wider text-teal-800 font-semibold block">Peso Neto Total</span>
                         <span className="text-sm font-bold text-teal-800 mt-0.5 block font-mono">
-                          {totals.netWeightKg > 0 ? `${totals.netWeightKg.toFixed(3)} kg` : '-'}
+                          {totals.netWeightKg > 0 ? `${totals.netWeightKg.toFixed(3)} kg` : (totals.netUnits > 0 ? `${totals.netUnits.toFixed(3)} ud` : '-')}
                         </span>
                         {printingRecipe.portions && printingRecipe.type !== 'elaborado' && Number(printingRecipe.portions) > 0 && totals.netWeightKg > 0 && (
                           <span className="text-[8.5px] text-teal-700 font-mono block mt-0.5">
                             {((totals.netWeightKg / Number(printingRecipe.portions)) * 1000).toFixed(0)} g/ración
                           </span>
                         )}
-                      </div>
-                      {printingRecipe.yieldQuantity && (
-                        <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
-                          <span className="text-[8.5px] uppercase tracking-wider text-stone-400 font-semibold block">
-                            {printingRecipe.yieldUnit === 'ud' ? 'Rendimiento' : 'Cantidad Resultante'}
-                          </span>
-                          <span className="text-sm font-bold text-stone-800 mt-0.5 block">{printingRecipe.yieldQuantity} {printingRecipe.yieldUnit || 'kg'}</span>
-                        </div>
-                      )}
-                      <div className="bg-white p-2.5 rounded-lg border border-stone-200 print-avoid-split print:break-inside-avoid">
-                        <span className="text-[8.5px] uppercase tracking-wider text-stone-400 font-semibold block">Total Ingredientes / Elaborados</span>
-                        <span className="text-sm font-bold text-stone-800 mt-0.5 block">{printingRecipe.ingredients.length}</span>
                       </div>
                     </div>
                   </div>
@@ -3105,6 +3179,8 @@ export default function Recipes({ type = 'plato' }: { type?: 'elaborado' | 'plat
         recipe={printModalRecipe}
         onPrint={exportPDF}
         isPrinting={isPrinting}
+        allIngredients={ingredients}
+        allRecipes={recipes}
         hasSubRecipes={Boolean(
           printModalRecipe &&
           printModalRecipe.type !== 'elaborado' &&

@@ -52,8 +52,14 @@ function extractFirstName(fullName?: string): string {
   return parts[0];
 }
 
-function generateAutoOrderTitle(userName?: string): string {
+function generateAutoOrderTitle(userName?: string, isEvent?: boolean, eventName?: string): string {
   const firstName = extractFirstName(userName);
+  if (isEvent && eventName && eventName.trim()) {
+    return `Pedido de ${firstName} · Evento: ${eventName.trim()}`;
+  }
+  if (isEvent) {
+    return `Pedido de ${firstName} · Evento Especial`;
+  }
   return `Pedido de ${firstName}`;
 }
 
@@ -664,6 +670,8 @@ export default function Orders() {
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const [orderItems, setOrderItems] = useState<(OrderItem & { inputValue?: string })[]>([]);
   const [orderTitle, setOrderTitle] = useState('');
+  const [isEvent, setIsEvent] = useState(false);
+  const [eventName, setEventName] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
 
@@ -713,10 +721,10 @@ export default function Orders() {
     return orders.find(o => o.id === editingOrderId) || null;
   }, [editingOrderId, orders]);
 
-  // Título generado automáticamente: "Pedido de {solo nombre del docente}"
+  // Título generado automáticamente: "Pedido de {solo nombre del docente} (· Evento: {nombre})"
   const autoOrderTitle = useMemo(() => {
-    return generateAutoOrderTitle(appUser?.name);
-  }, [appUser?.name]);
+    return generateAutoOrderTitle(appUser?.name, isEvent, eventName);
+  }, [appUser?.name, isEvent, eventName]);
 
   // Modal para que Compras confirme la eliminación de pedidos de esta semana
   const [showConfirmDeleteWeekModal, setShowConfirmDeleteWeekModal] = useState(false);
@@ -796,7 +804,9 @@ export default function Orders() {
   const handleActivatePlannedOrder = async (orderToActivate: Order) => {
     setSelectedPlanningCycle(null);
     setEditingOrderId(orderToActivate.id);
-    const cleanTitle = generateAutoOrderTitle(appUser?.name);
+    setIsEvent(Boolean(orderToActivate.isEvent));
+    setEventName(orderToActivate.eventName || '');
+    const cleanTitle = generateAutoOrderTitle(appUser?.name, Boolean(orderToActivate.isEvent), orderToActivate.eventName);
     setOrderTitle(cleanTitle);
     const hydratedItems = orderToActivate.items.map(item => {
       if (item.type === 'recipe' && !item.basePortions) {
@@ -817,6 +827,8 @@ export default function Orders() {
         targetCycleEndDate: currentCycle.endDate.toISOString(),
         weekLabel: currentCycle.label,
         status: 'draft',
+        isEvent: Boolean(orderToActivate.isEvent),
+        ...(orderToActivate.eventName ? { eventName: orderToActivate.eventName } : {})
       });
       showToast(`Pedido activado para esta semana. Ya puedes revisarlo y enviarlo a consolidación.`, 'success');
     } catch (e) {
@@ -824,6 +836,117 @@ export default function Orders() {
     }
     setActiveTab('create');
     setEntryChoice('continue');
+  };
+
+  // Planificar un pedido histórico/archivado para una semana posterior
+  const handlePlanFutureOrderFromArchive = async (
+    sourceOrder: Order | any,
+    targetCycle: WeeklyCycle,
+    openInEditor: boolean = false
+  ) => {
+    setIsSaving(true);
+    try {
+      const targetUserId = sourceOrder.userId || appUser?.uid || (auth.currentUser ? auth.currentUser.uid : 'user');
+      const targetUserName = sourceOrder.userName || appUser?.name || 'Docente';
+
+      // Comprobar si el docente ya tiene un pedido planificado para esta semana objetivo
+      const existingFutureOrder = orders.find(
+        o =>
+          (o.userId === targetUserId || o.userName === targetUserName) &&
+          (o.targetCycleKey === targetCycle.key || isOrderPlannedForCycle(o, targetCycle))
+      );
+
+      const targetOrderId = existingFutureOrder
+        ? existingFutureOrder.id
+        : `order-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+
+      // Limpiar y sanear artículos
+      const cleanedItems: OrderItem[] = (sourceOrder.items || []).map((item: OrderItem) => {
+        const clean: OrderItem = {
+          id: item.id,
+          type: item.type,
+          quantity: item.quantity
+        };
+        if (item.justification) clean.justification = item.justification;
+        if (item.notes && item.notes.trim()) clean.notes = item.notes.trim();
+        if (item.excludedIngredientIds && item.excludedIngredientIds.length > 0) {
+          clean.excludedIngredientIds = item.excludedIngredientIds;
+        }
+        if (item.ingredientNotes && Object.keys(item.ingredientNotes).length > 0) {
+          const validNotes: Record<string, string> = {};
+          Object.entries(item.ingredientNotes).forEach(([k, v]) => {
+            if (v && v.trim()) validNotes[k] = v.trim();
+          });
+          if (Object.keys(validNotes).length > 0) {
+            clean.ingredientNotes = validNotes;
+          }
+        }
+        if (item.customName) clean.customName = item.customName;
+        if (item.customUnit) clean.customUnit = item.customUnit;
+        if (item.customProvider) clean.customProvider = item.customProvider;
+        if (item.customEstimatedPrice !== undefined && item.customEstimatedPrice !== null) {
+          clean.customEstimatedPrice = item.customEstimatedPrice;
+        }
+        if (item.basePortions && item.basePortions > 0) {
+          clean.basePortions = item.basePortions;
+        }
+        return clean;
+      });
+
+      const baseTitle = generateAutoOrderTitle(targetUserName, Boolean(sourceOrder.isEvent), sourceOrder.eventName);
+      const titleStr = `${baseTitle} (${targetCycle.shortLabel})`;
+
+      const plannedOrderDoc: Order = {
+        id: targetOrderId,
+        title: titleStr,
+        userId: targetUserId,
+        userName: targetUserName,
+        items: cleanedItems,
+        createdAt: new Date().toISOString(),
+        status: 'draft',
+        isEvent: Boolean(sourceOrder.isEvent),
+        ...(sourceOrder.eventName ? { eventName: sourceOrder.eventName } : {}),
+        targetCycleKey: targetCycle.key,
+        targetCycleStartDate: targetCycle.startDate.toISOString(),
+        targetCycleEndDate: targetCycle.endDate.toISOString(),
+        weekLabel: targetCycle.label,
+        isFuturePlan: true,
+      };
+
+      await setDoc(doc(db, 'orders', targetOrderId), plannedOrderDoc);
+
+      showToast(
+        `Pedido planificado para ${targetCycle.shortLabel} añadido desde el historial. Cuando llegue esa semana, aparecerá un aviso para añadirlo a tu pedido activo.`,
+        'success'
+      );
+
+      if (openInEditor) {
+        setSelectedPlanningCycle(targetCycle);
+        setEditingOrderId(targetOrderId);
+        setOrderTitle(titleStr);
+        setIsEvent(Boolean(sourceOrder.isEvent));
+        setEventName(sourceOrder.eventName || '');
+        const hydratedItems = cleanedItems.map(item => {
+          if (item.type === 'recipe' && !item.basePortions) {
+            const rec = recipes.find(r => r.id === item.id);
+            const base = rec ? (rec.portions && rec.portions > 0 ? rec.portions : (rec.yieldQuantity && rec.yieldQuantity > 0 ? rec.yieldQuantity : 1)) : 1;
+            return { ...item, basePortions: base };
+          }
+          return item;
+        });
+        setOrderItems(hydratedItems);
+        setActiveTab('create');
+        setEntryChoice('continue');
+        setShowTeacherOrderHistoryModal(false);
+        setShowArchivedOrdersModal(false);
+      }
+    } catch (err) {
+      console.error('Error planning order from archive:', err);
+      handleFirestoreError(err, OperationType.WRITE, 'orders');
+      showToast('Error al añadir el pedido planificado desde el archivo.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const [cutoffEnabled, setCutoffEnabled] = useState(false);
@@ -949,19 +1072,28 @@ export default function Orders() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Add item to local workspace and close the dropdown
+  // Add item to local workspace and close the dropdown (places it at the top of the list)
   const addOrderItem = (id: string, type: 'recipe' | 'menu' | 'ingredient') => {
-    if (!orderItems.find(item => item.id === id && item.type === type)) {
+    const existingIndex = orderItems.findIndex(item => item.id === id && item.type === type);
+    if (existingIndex >= 0) {
+      // Si ya estaba en la lista, moverlo a la parte superior para que el docente pueda cambiar la cantidad de inmediato
+      const existingItem = orderItems[existingIndex];
+      const remainingItems = orderItems.filter((_, idx) => idx !== existingIndex);
+      setOrderItems([existingItem, ...remainingItems]);
+      showToast('El elemento ya estaba en la lista y se ha colocado al principio para que ajustes su cantidad.', 'info');
+    } else {
       const rec = type === 'recipe' ? recipes.find(r => r.id === id) : null;
       const basePortions = rec 
         ? (rec.portions && rec.portions > 0 ? rec.portions : (rec.yieldQuantity && rec.yieldQuantity > 0 ? rec.yieldQuantity : 1)) 
         : undefined;
-      setOrderItems([...orderItems, { 
+      const newItem = { 
         id, 
         type, 
         quantity: 1,
         ...(basePortions ? { basePortions } : {})
-      }]);
+      };
+      setOrderItems([newItem, ...orderItems]);
+      showToast('Añadido al inicio del pedido.', 'success');
     }
     // Cierra el desplegable y reinicia la búsqueda tras añadir
     setSearch('');
@@ -1002,9 +1134,9 @@ export default function Orders() {
       notes: customNotes.trim() ? customNotes.trim() : undefined
     };
 
-    setOrderItems([...orderItems, newItem]);
+    setOrderItems([newItem, ...orderItems]);
     setShowCustomModal(false);
-    showToast(`"${newItem.customName}" añadido a tu pedido (fuera de catálogo)`, 'success');
+    showToast(`"${newItem.customName}" añadido al inicio de tu pedido (fuera de catálogo)`, 'success');
   };
 
   // Update quantity in local workspace
@@ -1118,7 +1250,7 @@ export default function Orders() {
       }
 
       const existingOrder = orders.find(o => o.id === targetOrderId) || existingOrderInThisCycle;
-      const baseTitle = generateAutoOrderTitle(appUser?.name);
+      const baseTitle = generateAutoOrderTitle(appUser?.name, isEvent, eventName);
       const titleStr = isFuture && selectedPlanningCycle
         ? `${baseTitle} (${selectedPlanningCycle.shortLabel})`
         : baseTitle;
@@ -1167,7 +1299,9 @@ export default function Orders() {
         userName: appUser?.name || (existingOrder ? existingOrder.userName : '') || (auth.currentUser?.displayName || 'Docente'),
         items: cleanedItems,
         createdAt: existingOrder?.createdAt || new Date().toISOString(),
-        status: newStatus
+        status: newStatus,
+        isEvent: isEvent,
+        ...(isEvent && eventName.trim() ? { eventName: eventName.trim() } : {})
       };
 
       if (isFuture && selectedPlanningCycle) {
@@ -1231,7 +1365,7 @@ export default function Orders() {
     setIsSaving(true);
     try {
       const existingOrder = orders.find(o => o.id === targetOrderId);
-      const baseTitle = generateAutoOrderTitle(appUser?.name);
+      const baseTitle = generateAutoOrderTitle(appUser?.name, isEvent, eventName);
       const titleStr = isFuture && selectedPlanningCycle
         ? `${baseTitle} (${selectedPlanningCycle.shortLabel})`
         : baseTitle;
@@ -1273,7 +1407,9 @@ export default function Orders() {
         userName: appUser?.name || (existingOrder ? existingOrder.userName : 'Profesor'),
         items: cleanedItems,
         createdAt: existingOrder?.createdAt || new Date().toISOString(),
-        status: 'draft'
+        status: 'draft',
+        isEvent: isEvent,
+        ...(isEvent && eventName.trim() ? { eventName: eventName.trim() } : {})
       };
 
       if (isFuture && selectedPlanningCycle) {
@@ -1851,6 +1987,8 @@ export default function Orders() {
     }
     setEditingOrderId(orderToLoad.id);
     setOrderTitle(orderToLoad.title);
+    setIsEvent(Boolean(orderToLoad.isEvent));
+    setEventName(orderToLoad.eventName || '');
     const hydratedItems = orderToLoad.items.map(item => {
       if (item.type === 'recipe' && !item.basePortions) {
         const rec = recipes.find(r => r.id === item.id);
@@ -1871,6 +2009,8 @@ export default function Orders() {
     if (existingFutureOrder) {
       setEditingOrderId(existingFutureOrder.id);
       setOrderTitle(existingFutureOrder.title);
+      setIsEvent(Boolean(existingFutureOrder.isEvent));
+      setEventName(existingFutureOrder.eventName || '');
       const hydratedItems = existingFutureOrder.items.map(item => {
         if (item.type === 'recipe' && !item.basePortions) {
           const rec = recipes.find(r => r.id === item.id);
@@ -1885,6 +2025,8 @@ export default function Orders() {
       setEditingOrderId(null);
       setOrderItems([]);
       setOrderTitle('');
+      setIsEvent(false);
+      setEventName('');
     }
     setActiveTab('create');
     setEntryChoice('continue');
@@ -1895,6 +2037,8 @@ export default function Orders() {
     setEditingOrderId(userCurrentOrder ? userCurrentOrder.id : null);
     setOrderItems([]);
     setOrderTitle('');
+    setIsEvent(false);
+    setEventName('');
     setActiveTab('create');
     setEntryChoice('new');
     setShowConfirmNewModal(false);
@@ -2004,23 +2148,23 @@ export default function Orders() {
           </div>
         )}
 
-        {/* Banner para activar pedido planificado de esta semana (solo en versión escritorio/tablet si compras ya eliminó los anteriores) */}
-        {!hasUnresolvedPreviousOrder && !cutoffStatus.isLocked && plannedOrderForCurrentWeek && !userCurrentOrder && (
-          <div className="hidden md:flex mb-8 w-full max-w-xl mx-auto bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-left shadow-xs">
+        {/* Banner de aviso: hay un pedido planificado listo para esta semana que no se añade automáticamente */}
+        {!hasUnresolvedPreviousOrder && !cutoffStatus.isLocked && plannedOrderForCurrentWeek && (
+          <div className="flex mb-8 w-full max-w-xl mx-auto bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-300 rounded-2xl p-4 flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-left shadow-xs animate-in fade-in duration-200">
             <div className="flex items-start gap-3">
               <div className="p-2 bg-emerald-100 rounded-xl text-emerald-800 shrink-0 mt-0.5">
                 <Sparkles size={20} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h4 className="font-bold text-emerald-950 text-sm">Pedido planificado listo para esta semana</h4>
+                  <h4 className="font-bold text-emerald-950 text-sm">Hay un pedido planificado para esta semana</h4>
                   <span className="text-[10px] font-bold bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded-full uppercase">
-                    Disponible
+                    Aviso
                   </span>
                 </div>
                 <p className="text-xs text-emerald-900/90 mt-1 leading-relaxed">
                   Tienes preparado: <strong>{plannedOrderForCurrentWeek.title}</strong> ({plannedOrderForCurrentWeek.items.length} productos).
-                  Compras ha abierto la nueva semana. Puedes activarlo ahora para revisarlo y enviarlo.
+                  No se añade automáticamente: pulsa en <strong>"Añadir pedido planificado"</strong> para incorporarlo y revisarlo en tu espacio de trabajo.
                 </p>
               </div>
             </div>
@@ -2030,7 +2174,7 @@ export default function Orders() {
               className="w-full sm:w-auto px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 text-white rounded-xl text-xs font-bold transition-all shadow-xs shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
             >
               <Sparkles size={14} />
-              <span>Activar pedido</span>
+              <span>Añadir pedido planificado</span>
             </button>
           </div>
         )}
@@ -2466,6 +2610,16 @@ export default function Orders() {
                     </button>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTeacherOrderHistoryModal(true)}
+                  className="w-full mt-2 py-2 px-3 bg-stone-50 hover:bg-stone-100 text-stone-700 border border-stone-200 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="Elegir un pedido del historial de archivados para planificarlo en esta semana"
+                >
+                  <Archive size={13} className="text-teal-700" />
+                  <span>Añadir desde historial de archivados</span>
+                </button>
               </div>
             );
           })}
@@ -2986,6 +3140,39 @@ export default function Orders() {
                 </div>
               )}
 
+              {/* Aviso: hay un pedido planificado para esta semana y se puede añadir */}
+              {!selectedPlanningCycle && plannedOrderForCurrentWeek && (!editingOrderId || editingOrderId !== plannedOrderForCurrentWeek.id) && (
+                <div className="mb-3.5 bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-300 rounded-xl p-3 sm:p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs animate-in fade-in duration-200">
+                  <div className="flex items-start gap-2.5">
+                    <div className="p-1.5 rounded-lg bg-emerald-100 text-emerald-800 shrink-0 mt-0.5">
+                      <Sparkles size={18} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-emerald-950 text-xs sm:text-sm">
+                          Hay un pedido planificado listo para esta semana
+                        </span>
+                        <span className="text-[10px] font-bold bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded-full uppercase">
+                          Aviso
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-900/90 leading-tight mt-0.5">
+                        Tienes guardado el plan: <strong>"{plannedOrderForCurrentWeek.title}"</strong> ({plannedOrderForCurrentWeek.items.length} productos).
+                        No se ha añadido automáticamente. Pulsa en <strong>"Añadir pedido planificado"</strong> para incorporarlo ahora a tu espacio de trabajo.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleActivatePlannedOrder(plannedOrderForCurrentWeek)}
+                    className="w-full sm:w-auto px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 text-white rounded-lg text-xs font-bold transition-all shadow-xs shrink-0 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles size={13} />
+                    <span>Añadir pedido planificado</span>
+                  </button>
+                </div>
+              )}
+
               {/* Identificador automático del pedido */}
               <div className="mb-3.5 bg-gradient-to-r from-stone-50 to-teal-50/30 border border-stone-200/90 rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
                 <div className="min-w-0">
@@ -3009,6 +3196,64 @@ export default function Orders() {
                     </span>
                   )}
                 </div>
+              </div>
+
+              {/* Opción de Pedido para Evento */}
+              <div className={`mb-3.5 rounded-xl border p-3 sm:p-3.5 transition-all shadow-2xs ${
+                isEvent 
+                  ? 'bg-purple-50/70 border-purple-200' 
+                  : 'bg-white border-stone-200/90 hover:border-stone-300'
+              }`}>
+                <div className="flex items-start sm:items-center justify-between gap-3">
+                  <label className="flex items-center gap-2.5 cursor-pointer select-none flex-1">
+                    <input
+                      type="checkbox"
+                      checked={isEvent}
+                      disabled={isCurrentWorkspaceLocked}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIsEvent(checked);
+                        if (!checked) {
+                          setEventName('');
+                        }
+                      }}
+                      className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 border-stone-300 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    />
+                    <div className="flex items-center gap-2">
+                      <Sparkles size={16} className={isEvent ? 'text-purple-600 shrink-0' : 'text-stone-400 shrink-0'} />
+                      <span className="text-xs font-bold text-stone-800">
+                        ¿Este pedido es para un evento especial o servicio extraordinario?
+                      </span>
+                    </div>
+                  </label>
+                  {isEvent && (
+                    <span className="hidden sm:inline-flex text-[10px] font-bold text-purple-800 bg-purple-100 border border-purple-200 px-2 py-0.5 rounded-md uppercase tracking-wider shrink-0">
+                      Modo Evento
+                    </span>
+                  )}
+                </div>
+
+                {isEvent && (
+                  <div className="mt-3 pt-3 border-t border-purple-100/90 animate-in fade-in duration-200">
+                    <label className="block text-[11px] font-bold text-purple-950 uppercase tracking-wider mb-1.5">
+                      Nombre o descripción del evento <span className="text-purple-600">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={eventName}
+                        disabled={isCurrentWorkspaceLocked}
+                        onChange={(e) => setEventName(e.target.value)}
+                        placeholder="Ej. Jornadas Micológicas, Graduación 2º Cocina, Catering Día del Libro, Semana del Pincho..."
+                        className="w-full px-3 py-2 text-xs font-semibold text-stone-900 bg-white border border-purple-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 placeholder:text-stone-400 placeholder:font-normal"
+                        autoFocus={!eventName}
+                      />
+                    </div>
+                    <p className="text-[10px] text-purple-700/80 mt-1.5">
+                      El nombre del evento se incorporará automáticamente al identificador del pedido, en la cabecera del consolidado de compras y en tu historial docente.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {orderItems.length === 0 ? (
@@ -3568,13 +3813,18 @@ export default function Orders() {
                           <span className="font-medium text-stone-800">{order.userName}</span>
                         </p>
 
-                        {/* Badges de notas y productos fuera de catálogo */}
+                        {/* Badges de evento, notas y productos fuera de catálogo */}
                         {(() => {
                           const hasNotes = order.items.some(i => i.notes && i.notes.trim() !== '');
                           const hasCustom = order.items.some(i => i.type === 'custom');
-                          if (!hasNotes && !hasCustom) return null;
+                          if (!hasNotes && !hasCustom && !order.isEvent) return null;
                           return (
                             <div className="flex flex-wrap gap-1.5 mt-1.5">
+                              {order.isEvent && (
+                                <span className="text-[10px] font-bold text-purple-900 bg-purple-100 border border-purple-300 px-1.5 py-0.5 rounded flex items-center gap-1">
+                                  <Sparkles size={10} className="text-purple-700" /> Evento: {order.eventName || 'Especial'}
+                                </span>
+                              )}
                               {hasNotes && (
                                 <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded flex items-center gap-1">
                                   <MessageSquare size={10} className="text-amber-700" /> Con notas
@@ -4435,7 +4685,7 @@ export default function Orders() {
           <div className="bg-white rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-stone-200 max-h-[90vh] overflow-y-auto flex flex-col">
             <div className="flex items-start justify-between border-b border-stone-100 pb-3 mb-4">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-base sm:text-lg font-bold text-stone-900">{viewingOrderDetail.title}</h3>
                   <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded ${
                     viewingOrderDetail.status === 'completed'
@@ -4446,6 +4696,11 @@ export default function Orders() {
                   }`}>
                     {viewingOrderDetail.status === 'completed' ? 'Completado' : viewingOrderDetail.status === 'pending' ? 'Pendiente' : 'Borrador'}
                   </span>
+                  {viewingOrderDetail.isEvent && (
+                    <span className="text-[10px] font-bold text-purple-900 bg-purple-100 border border-purple-300 px-2 py-0.5 rounded-full flex items-center gap-1">
+                      <Sparkles size={11} className="text-purple-700" /> Evento: {viewingOrderDetail.eventName || 'Especial'}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-stone-500 mt-1">
                   Docente: <strong className="text-stone-800">{viewingOrderDetail.userName}</strong> · Creado: {new Date(viewingOrderDetail.createdAt).toLocaleString('es-ES')}
@@ -4620,7 +4875,7 @@ export default function Orders() {
             {/* Modal Header */}
             <div className="flex items-start justify-between border-b border-stone-100 pb-3 mb-4">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-base sm:text-lg font-bold text-stone-900 flex items-center gap-2">
                     <Eye size={20} className="text-teal-600" />
                     Previsualización del Pedido
@@ -4628,6 +4883,11 @@ export default function Orders() {
                   <span className="text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200 px-2 py-0.5 rounded-full uppercase tracking-wider">
                     {editingOrderId ? 'Borrador Guardado' : 'Nuevo Pedido'}
                   </span>
+                  {isEvent && (
+                    <span className="text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300 px-2 py-0.5 rounded-full uppercase tracking-wider flex items-center gap-1">
+                      <Sparkles size={11} className="text-purple-700" /> Evento: {eventName || 'Especial'}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-stone-500 mt-1">
                   <strong>{autoOrderTitle}</strong> · Solicitante: {appUser?.name || 'Profesor'} · Fecha: {new Date().toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
@@ -5005,6 +5265,9 @@ export default function Orders() {
         menus={menus}
         settings={settings}
         canManage={canConsolidate}
+        futureCycles={futureCycles}
+        activeOrders={orders}
+        onPlanFutureOrder={handlePlanFutureOrderFromArchive}
       />
 
       {/* Modal de Historial de Pedidos del Profesorado Organizado por Días con Previsualización e Impresión */}
@@ -5018,6 +5281,8 @@ export default function Orders() {
         menus={menus}
         settings={settings}
         activeOrders={orders}
+        futureCycles={futureCycles}
+        onPlanFutureOrder={handlePlanFutureOrderFromArchive}
       />
     </div>
   );

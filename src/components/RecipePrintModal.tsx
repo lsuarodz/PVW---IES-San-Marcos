@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Recipe } from '../types';
+import { Ingredient, Recipe } from '../types';
+import { calculateRecipeTotalCost } from '../utils/calculations';
 import { 
   ChefHat, 
   BookOpen, 
@@ -13,7 +14,8 @@ import {
   Minus, 
   Plus, 
   RotateCcw,
-  Sparkles
+  Sparkles,
+  Coins
 } from 'lucide-react';
 
 export type RecipePrintMode = 'technical' | 'complete' | 'costing';
@@ -25,6 +27,8 @@ interface RecipePrintModalProps {
   onPrint: (recipe: Recipe, mode: RecipePrintMode, includeSubRecipes: boolean, targetPortions?: number) => void;
   isPrinting: boolean;
   hasSubRecipes?: boolean;
+  allIngredients?: Ingredient[];
+  allRecipes?: Recipe[];
 }
 
 export default function RecipePrintModal({
@@ -33,7 +37,9 @@ export default function RecipePrintModal({
   recipe,
   onPrint,
   isPrinting,
-  hasSubRecipes = false
+  hasSubRecipes = false,
+  allIngredients = [],
+  allRecipes = []
 }: RecipePrintModalProps) {
   const [selectedMode, setSelectedMode] = useState<RecipePrintMode>('complete');
   const [includeSubRecipes, setIncludeSubRecipes] = useState<boolean>(true);
@@ -67,6 +73,15 @@ export default function RecipePrintModal({
 
   const scaleFactor = basePortions > 0 ? targetPortions / basePortions : 1;
   const isScaled = Math.abs(scaleFactor - 1) > 0.001;
+
+  const baseCost = (typeof recipe.totalCost === 'number' && recipe.totalCost > 0)
+    ? recipe.totalCost
+    : (allIngredients.length > 0 && allRecipes.length > 0
+        ? calculateRecipeTotalCost(recipe.ingredients || [], allIngredients, allRecipes)
+        : (recipe.totalCost || 0));
+
+  const scaledTotalCost = Number((baseCost * scaleFactor).toFixed(2));
+  const unitCost = targetPortions > 0 ? (scaledTotalCost / targetPortions) : 0;
 
   const handleStepPortions = (delta: number) => {
     setTargetPortions(prev => {
@@ -306,22 +321,31 @@ export default function RecipePrintModal({
               </div>
             </div>
 
-            {/* Resumen del factor de escala */}
-            <div className="flex items-center justify-between text-[11px] text-stone-600 bg-white/80 p-2 rounded-xl border border-teal-100">
+            {/* Resumen del factor de escala y costes en tiempo real */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-stone-600 bg-white/90 p-2.5 rounded-xl border border-teal-100 shadow-2xs">
               <div className="flex items-center gap-1.5 font-medium">
                 <Scale size={14} className="text-teal-600 shrink-0" />
                 <span>
-                  Factor aplicado: <strong className="font-mono text-teal-800 font-bold">x{scaleFactor.toFixed(2)}</strong>
+                  Factor: <strong className="font-mono text-teal-800 font-bold">x{scaleFactor.toFixed(2)}</strong>
                 </span>
-                <span className="text-stone-400">·</span>
+                <span className="text-stone-300">·</span>
                 <span className="text-stone-500">
                   {isScaled
-                    ? `Cantidades calculadas para ${targetPortions} ${portionUnitLabel}`
-                    : 'Cantidades originales de la receta base'}
+                    ? `Calculado para ${targetPortions} ${portionUnitLabel}`
+                    : 'Cantidades originales base'}
                 </span>
               </div>
-              <div className="text-[10px] text-stone-400 hidden sm:block">
-                Costes y pesos se ajustan en la impresión
+              <div className="flex items-center gap-2 self-end sm:self-auto">
+                <span className="text-[10px] font-bold text-teal-800 uppercase tracking-wider">
+                  Coste Total:
+                </span>
+                <span className="font-mono font-bold text-teal-700 text-xs sm:text-sm bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
+                  {scaledTotalCost.toFixed(2)} €
+                </span>
+                <span className="text-stone-300">|</span>
+                <span className="text-stone-500 text-[10px] font-mono">
+                  {unitCost.toFixed(2)} €/{portionUnitLabel === 'raciones' ? 'rac' : portionUnitLabel}
+                </span>
               </div>
             </div>
           </div>
