@@ -394,6 +394,8 @@
         "targetCycleEndDate": { "type": "string", "format": "date-time" },
         "weekLabel": { "type": "string" },
         "isFuturePlan": { "type": "boolean" },
+        "isEvent": { "type": "boolean" },
+        "eventName": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "userId", "userName", "items", "createdAt", "status"]

@@ -321,7 +321,7 @@ service cloud.firestore {
 
     function isValidOrder() {
       let data = request.resource.data;
-      return hasOnlyAllowedFields(['id', 'title', 'userId', 'userName', 'items', 'createdAt', 'status', 'targetCycleKey', 'targetCycleStartDate', 'targetCycleEndDate', 'weekLabel', 'isFuturePlan', 'updatedAt']) &&
+      return hasOnlyAllowedFields(['id', 'title', 'userId', 'userName', 'items', 'createdAt', 'status', 'targetCycleKey', 'targetCycleStartDate', 'targetCycleEndDate', 'weekLabel', 'isFuturePlan', 'updatedAt', 'isEvent', 'eventName']) &&
              (!('id' in data) || isValidString(data.id, 1, 100)) &&
              isValidString(data.title, 1, 250) &&
              (!('userId' in data) || (data.userId is string && data.userId.size() <= 150)) &&
@@ -334,7 +334,9 @@ service cloud.firestore {
              (!('targetCycleEndDate' in data) || isValidString(data.targetCycleEndDate, 1, 60)) &&
              (!('weekLabel' in data) || isValidString(data.weekLabel, 1, 200)) &&
              (!('isFuturePlan' in data) || data.isFuturePlan is bool) &&
-             (!('updatedAt' in data) || data.updatedAt is string);
+             (!('updatedAt' in data) || data.updatedAt is string) &&
+             (!('isEvent' in data) || data.isEvent is bool) &&
+             (!('eventName' in data) || isValidString(data.eventName, 1, 200));
     }
 
     function isValidErrorReport() {

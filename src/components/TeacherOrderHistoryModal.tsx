@@ -26,8 +26,6 @@ import {
   Layers,
   ArrowRight
 } from 'lucide-react';
-import PlanOrderToFutureWeekModal from './PlanOrderToFutureWeekModal';
-import { WeeklyCycle } from '../utils/orderCutoff';
 
 interface TeacherOrderHistoryModalProps {
   isOpen: boolean;
@@ -39,12 +37,6 @@ interface TeacherOrderHistoryModalProps {
   menus: Menu[];
   settings: AppSettings | null;
   activeOrders: Order[];
-  futureCycles?: WeeklyCycle[];
-  onPlanFutureOrder?: (
-    sourceOrder: Order | ArchivedOrder,
-    targetCycle: WeeklyCycle,
-    openInEditor: boolean
-  ) => Promise<void>;
 }
 
 interface EnrichedOrderItem {
@@ -97,15 +89,14 @@ export default function TeacherOrderHistoryModal({
   menus,
   settings,
   activeOrders,
-  futureCycles,
-  onPlanFutureOrder,
 }: TeacherOrderHistoryModalProps) {
   const { showToast } = useToast();
   const [archivedOrders, setArchivedOrders] = useState<ArchivedOrder[]>([]);
   const [loadingArchived, setLoadingArchived] = useState(true);
+  const canViewAll = currentUser?.role === 'admin' || currentUser?.role === 'compras';
 
-  // Filtros
-  const [selectedTeacherFilter, setSelectedTeacherFilter] = useState<string>('me');
+  // Filtros: Para docentes siempre es 'me'; para admin/compras por defecto 'all'
+  const [selectedTeacherFilter, setSelectedTeacherFilter] = useState<string>(canViewAll ? 'all' : 'me');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedDayFilter, setSelectedDayFilter] = useState<string>('all');
 
@@ -114,13 +105,17 @@ export default function TeacherOrderHistoryModal({
   const [isExportingPDF, setIsExportingPDF] = useState(false);
   const printPreviewRef = useRef<HTMLDivElement>(null);
 
-  // Planificar pedido a semana posterior
-  const [orderToPlan, setOrderToPlan] = useState<Order | ArchivedOrder | null>(null);
-
   // Despliegue de días
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
 
-  const canViewAll = currentUser?.role === 'admin' || currentUser?.role === 'compras';
+  // Reiniciar filtros al abrir el modal: los docentes solo acceden a sus propios pedidos ('me')
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedTeacherFilter(canViewAll ? 'all' : 'me');
+      setSelectedDayFilter('all');
+      setSearchTerm('');
+    }
+  }, [isOpen, canViewAll]);
 
   // Cargar pedidos archivados en tiempo real
   useEffect(() => {
@@ -138,25 +133,34 @@ export default function TeacherOrderHistoryModal({
       },
       (err) => {
         console.error('Error fetching archived orders for history:', err);
-        handleFirestoreError(err, OperationType.GET, 'archived_orders');
         setLoadingArchived(false);
       }
     );
     return () => unsub();
   }, [isOpen]);
 
-  // Lista combinada de pedidos (activos + archivados)
+  // Lista combinada de pedidos enviados a consolidación (activos enviados + archivados enviados)
+  // Se excluyen estrictamente los borradores y los envíos deshechos
   const combinedOrders = useMemo(() => {
     const map = new Map<string, Order & { isArchived?: boolean; archivedAt?: string; archiveBatch?: string }>();
 
-    // 1. Añadir pedidos archivados
+    // 1. Añadir pedidos archivados de semanas anteriores (solo los que fueron enviados a compras)
     archivedOrders.forEach((o) => {
-      map.set(o.id, { ...o, isArchived: true });
+      if (o.status !== 'draft') {
+        map.set(o.id, { ...o, isArchived: true });
+      }
     });
 
-    // 2. Añadir / sobrescribir pedidos activos de la base de datos
+    // 2. Procesar pedidos activos actuales de Firestore
     activeOrders.forEach((o) => {
-      map.set(o.id, { ...o, isArchived: false });
+      // Si el pedido está activo pero en 'draft' (por ser borrador o haberse deshecho el envío),
+      // se elimina directamente del historial por si existía en archivados, y NO se muestra.
+      if (o.status === 'draft') {
+        map.delete(o.id);
+      } else {
+        // Pedido enviado a compras (status === 'pending' o 'completed')
+        map.set(o.id, { ...o, isArchived: false });
+      }
     });
 
     return Array.from(map.values()).sort((a, b) => {
@@ -169,14 +173,22 @@ export default function TeacherOrderHistoryModal({
   // Filtrado de pedidos según docente y texto de búsqueda
   const filteredOrders = useMemo(() => {
     return combinedOrders.filter((order) => {
-      // 1. Filtro por Docente
-      if (selectedTeacherFilter === 'me') {
+      // 1. Filtro por Docente:
+      // Si el usuario es docente regular, SOLO puede ver sus propios pedidos (nunca los del resto)
+      if (!canViewAll) {
         const isMyUid = currentUser?.uid && order.userId === currentUser.uid;
         const isMyName = currentUser?.name && order.userName?.toLowerCase() === currentUser.name.toLowerCase();
         if (!isMyUid && !isMyName) return false;
-      } else if (selectedTeacherFilter !== 'all') {
-        const matchesTeacher = order.userName === selectedTeacherFilter || order.userId === selectedTeacherFilter;
-        if (!matchesTeacher) return false;
+      } else {
+        // Para administradores y compras:
+        if (selectedTeacherFilter === 'me') {
+          const isMyUid = currentUser?.uid && order.userId === currentUser.uid;
+          const isMyName = currentUser?.name && order.userName?.toLowerCase() === currentUser.name.toLowerCase();
+          if (!isMyUid && !isMyName) return false;
+        } else if (selectedTeacherFilter !== 'all') {
+          const matchesTeacher = order.userName === selectedTeacherFilter || order.userId === selectedTeacherFilter;
+          if (!matchesTeacher) return false;
+        }
       }
 
       // 2. Filtro de búsqueda
@@ -273,7 +285,13 @@ export default function TeacherOrderHistoryModal({
   // Lista de días disponibles para el selector rápido de fecha
   const availableDays = useMemo(() => {
     const daysMap = new Map<string, string>();
-    combinedOrders.forEach((order) => {
+    const ordersForDays = canViewAll ? combinedOrders : combinedOrders.filter(o => {
+      const isMyUid = currentUser?.uid && o.userId === currentUser.uid;
+      const isMyName = currentUser?.name && o.userName?.toLowerCase() === currentUser.name.toLowerCase();
+      return isMyUid || isMyName;
+    });
+
+    ordersForDays.forEach((order) => {
       const d = new Date(order.createdAt);
       if (!isNaN(d.getTime())) {
         const key = d.toISOString().slice(0, 10);
@@ -506,17 +524,19 @@ export default function TeacherOrderHistoryModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-stone-900 tracking-tight">
-                  Historial de Pedidos del Profesorado
+                  {canViewAll ? 'Historial de Pedidos del Profesorado' : 'Mi Historial de Pedidos'}
                 </h2>
                 <span className="text-[10px] font-extrabold bg-teal-100 text-teal-900 border border-teal-200 px-2 py-0.5 rounded-full uppercase">
-                  {filteredOrders.length} {filteredOrders.length === 1 ? 'pedido' : 'pedidos'}
+                  {filteredOrders.length} {filteredOrders.length === 1 ? 'pedido enviado' : 'pedidos enviados'}
                 </span>
                 <span className="text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-200 px-2 py-0.5 rounded-full">
                   Organizado por días
                 </span>
               </div>
               <p className="text-xs text-stone-500 mt-0.5 truncate">
-                Consulta cronológica detallada de tus pedidos con previsualización e impresión
+                {canViewAll
+                  ? 'Consulta cronológica de los pedidos enviados por los docentes con previsualización e impresión'
+                  : 'Consulta cronológica de tus propios pedidos enviados con previsualización e impresión'}
               </p>
             </div>
           </div>
@@ -533,16 +553,18 @@ export default function TeacherOrderHistoryModal({
         {/* ================= BARRA DE FILTROS ================= */}
         <div className="p-3 sm:p-4 border-b border-stone-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
-            {/* Selector de docente (Solo si tiene permisos para ver a todos, o muestra 'Mis Pedidos') */}
+            {/* Selector de docente: solo para admin/compras. Para docentes regulares, se muestra su propia identificación fija sin acceso a otros */}
             {canViewAll ? (
-              <div className="min-w-[170px] max-w-xs flex-1">
+              <div className="min-w-[190px] max-w-xs flex-1">
                 <select
                   value={selectedTeacherFilter}
                   onChange={(e) => setSelectedTeacherFilter(e.target.value)}
-                  className="w-full text-xs font-semibold border border-stone-200 rounded-lg bg-stone-50 text-stone-800 py-1.5 px-2.5 focus:ring-2 focus:ring-teal-500"
+                  className="w-full text-xs font-semibold border border-stone-200 rounded-lg bg-stone-50 text-stone-800 py-1.5 px-2.5 focus:ring-2 focus:ring-teal-500 cursor-pointer"
                 >
-                  <option value="me">Mis Pedidos ({currentUser?.name || 'Docente'})</option>
-                  <option value="all">Todos los docentes ({combinedOrders.length} pedidos)</option>
+                  <option value="all">Todos los docentes ({combinedOrders.length} pedidos enviados)</option>
+                  {currentUser?.name && (
+                    <option value="me">Mis Pedidos ({currentUser.name})</option>
+                  )}
                   {availableTeachers.map((t) => (
                     <option key={t} value={t}>
                       {t}
@@ -551,9 +573,9 @@ export default function TeacherOrderHistoryModal({
                 </select>
               </div>
             ) : (
-              <div className="inline-flex items-center gap-1.5 bg-stone-100 text-stone-800 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200">
+              <div className="inline-flex items-center gap-1.5 bg-teal-50 text-teal-900 border border-teal-200 px-3 py-1.5 rounded-lg text-xs font-bold shadow-2xs">
                 <User size={13} className="text-teal-600" />
-                <span>{currentUser?.name || 'Docente'}</span>
+                <span>Mis Pedidos: {currentUser?.name || 'Docente'}</span>
               </div>
             )}
 
@@ -562,7 +584,7 @@ export default function TeacherOrderHistoryModal({
               <select
                 value={selectedDayFilter}
                 onChange={(e) => setSelectedDayFilter(e.target.value)}
-                className="w-full text-xs font-medium border border-stone-200 rounded-lg bg-stone-50 text-stone-800 py-1.5 px-2.5 focus:ring-2 focus:ring-teal-500"
+                className="w-full text-xs font-medium border border-stone-200 rounded-lg bg-stone-50 text-stone-800 py-1.5 px-2.5 focus:ring-2 focus:ring-teal-500 cursor-pointer"
               >
                 <option value="all">Todos los días ({ordersGroupedByDay.length} fechas)</option>
                 {availableDays.map((d) => (
@@ -607,14 +629,18 @@ export default function TeacherOrderHistoryModal({
           {loadingArchived ? (
             <div className="text-center py-16 text-stone-500 text-sm">
               <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-teal-500 border-t-transparent mb-2"></div>
-              <p>Cargando historial de pedidos...</p>
+              <p>Cargando historial de pedidos enviados...</p>
             </div>
           ) : ordersGroupedByDay.length === 0 ? (
             <div className="text-center py-16 text-stone-400 border-2 border-dashed border-stone-200 rounded-2xl bg-white p-6">
               <Calendar size={36} className="mx-auto text-stone-300 mb-2" />
-              <h3 className="font-bold text-stone-700 text-base">No hay pedidos registrados</h3>
+              <h3 className="font-bold text-stone-700 text-base">
+                {canViewAll ? 'No hay pedidos enviados en el historial' : 'No tienes pedidos enviados en el historial'}
+              </h3>
               <p className="text-xs text-stone-500 mt-1 max-w-md mx-auto">
-                No se encontraron pedidos con los filtros aplicados. Los pedidos que crees o envíes en el sistema aparecerán aquí automáticamente organizados por días.
+                {canViewAll
+                  ? 'Solo se incluyen los pedidos que han sido enviados a consolidación de compras. Si un pedido está en borrador o se ha deshecho su envío, no se mostrará hasta que se vuelva a enviar.'
+                  : 'Solo se muestran los pedidos que has enviado formalmente a consolidación de compras. Si tienes un borrador activo o has deshecho el envío para modificarlo, no figurará aquí hasta que lo envíes.'}
               </p>
             </div>
           ) : (
@@ -787,20 +813,8 @@ export default function TeacherOrderHistoryModal({
                                 </div>
                               </div>
 
-                              {/* Acciones del pedido: Planificar a futuro, Previsualizar e Imprimir */}
+                              {/* Acciones del pedido: Previsualizar e Imprimir */}
                               <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
-                                {onPlanFutureOrder && futureCycles && futureCycles.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setOrderToPlan(order)}
-                                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                                    title="Planificar este pedido para una semana posterior"
-                                  >
-                                    <CalendarDays size={14} className="text-indigo-700" />
-                                    <span>Planificar a futuro</span>
-                                  </button>
-                                )}
-
                                 <button
                                   type="button"
                                   onClick={() => setPreviewingOrder(order)}
@@ -872,17 +886,6 @@ export default function TeacherOrderHistoryModal({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {onPlanFutureOrder && futureCycles && futureCycles.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setOrderToPlan(previewingOrder)}
-                    className="px-3.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                    title="Planificar este pedido para una semana posterior"
-                  >
-                    <CalendarDays size={14} className="text-indigo-700" />
-                    <span>Planificar a futuro</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => handlePrintOrder(previewingOrder)}
@@ -1254,17 +1257,6 @@ export default function TeacherOrderHistoryModal({
         </div>
       )}
 
-      {/* Modal para planificar el pedido a una semana posterior */}
-      {orderToPlan && onPlanFutureOrder && futureCycles && (
-        <PlanOrderToFutureWeekModal
-          isOpen={Boolean(orderToPlan)}
-          onClose={() => setOrderToPlan(null)}
-          order={orderToPlan}
-          futureCycles={futureCycles}
-          activeOrders={activeOrders}
-          onConfirmPlan={onPlanFutureOrder}
-        />
-      )}
     </div>
   );
 }
