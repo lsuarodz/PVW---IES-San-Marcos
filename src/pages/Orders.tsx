@@ -1682,8 +1682,8 @@ export default function Orders() {
         },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const },
         pagebreak: { 
-          mode: ['avoid-all', 'css', 'legacy'],
-          avoid: ['tr', '.print-avoid-break', 'thead', 'tfoot', '.provider-section', '.teacher-section', 'h1', 'h2', 'h3']
+          mode: ['css', 'legacy'],
+          avoid: ['tr', '.print-avoid-break', 'thead', 'tfoot', 'h1', 'h2', 'h3']
         }
       };
 
@@ -3392,7 +3392,7 @@ export default function Orders() {
       {/* ==================== PRINT LAYOUT (PDF & PRINT) ==================== */}
       {isPrinting && (
         <div style={{ position: 'absolute', left: 0, top: 0, opacity: 0, pointerEvents: 'none', zIndex: -1000, width: '190mm', maxWidth: '100%' }}>
-          <div ref={printRef} className="print-orders-container bg-white text-stone-900 font-sans w-full px-1 py-1 flex flex-col justify-between relative">
+          <div ref={printRef} className="print-orders-container bg-white text-stone-900 font-sans w-full px-1 py-1 block relative">
             <style>{`
               .print-orders-container {
                 opacity: 1 !important;
@@ -3417,6 +3417,12 @@ export default function Orders() {
                 max-width: 100% !important;
                 table-layout: fixed !important;
                 border-collapse: collapse !important;
+                page-break-inside: auto !important;
+                break-inside: auto !important;
+              }
+              .print-orders-container tbody {
+                page-break-inside: auto !important;
+                break-inside: auto !important;
               }
               .print-orders-container th,
               .print-orders-container td {
@@ -3447,7 +3453,7 @@ export default function Orders() {
               }
             `}</style>
 
-            <div className="z-10 w-full flex-1 flex flex-col">
+            <div className="z-10 w-full block">
               {/* Header Principal: Logo + Departamento + Cuadro de Coste */}
               <div className="flex justify-between items-center pb-2 print-avoid-break">
                 <div className="flex items-center gap-3">
@@ -3521,7 +3527,7 @@ export default function Orders() {
                           <th className="py-2 px-2 font-bold text-left">SOLICITADO POR / REPARTO</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200">
+                      <tbody>
                         {sortedProviders.map((provider) => {
                           const providerItems = groupedIngredients[provider];
                           const providerTotal = providerItems.reduce((sum, item) => sum + item.totalCost, 0);
@@ -3619,7 +3625,7 @@ export default function Orders() {
                           <th className="py-2 px-2 font-bold text-right">COSTE EST.</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200">
+                      <tbody>
                         {sortedTeachers.map((teacher) => {
                           const teacherItems = groupedByTeacher[teacher];
                           const teacherTotal = teacherItems.reduce((sum, item) => sum + item.totalCost, 0);
@@ -3718,7 +3724,7 @@ export default function Orders() {
                           <th className="py-2 px-2 font-bold text-left">PROVEEDOR</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-200">
+                      <tbody>
                         {aggregatedList.map((item, idx) => (
                           <tr
                             key={item.ingredientId || idx}
@@ -3768,7 +3774,7 @@ export default function Orders() {
             </div>
 
             {/* Resumen Total y Cuadros de Firma */}
-            <div className="mt-auto print-avoid-break w-full">
+            <div className="mt-2 print-avoid-break w-full">
               {/* Barra negra horizontal */}
               <div className="w-full h-[2px] bg-stone-900 mb-3"></div>
 

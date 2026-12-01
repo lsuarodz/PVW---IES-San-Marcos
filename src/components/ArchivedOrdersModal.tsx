@@ -455,8 +455,8 @@ export default function ArchivedOrdersModal({
         },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const },
         pagebreak: {
-          mode: ['avoid-all', 'css', 'legacy'],
-          avoid: ['tr', '.print-avoid-break', 'thead', 'tfoot', '.teacher-section', 'h1', 'h2', 'h3']
+          mode: ['css', 'legacy'],
+          avoid: ['tr', '.print-avoid-break', 'thead', 'tfoot', 'h1', 'h2', 'h3']
         }
       };
 
@@ -921,7 +921,7 @@ export default function ArchivedOrdersModal({
                   <th className="py-2 px-2 font-bold text-right">COSTE EST.</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-stone-200">
+              <tbody>
                 {aggregatedData.sortedTeachers.map((teacher) => {
                   const teacherItems = aggregatedData.groupedByTeacher[teacher];
                   const teacherTotal = teacherItems.reduce((sum, item) => sum + item.totalCost, 0);

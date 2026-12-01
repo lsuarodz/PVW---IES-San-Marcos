@@ -486,7 +486,7 @@ export default function TeacherOrderHistoryModal({
         },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const },
         pagebreak: {
-          mode: ['avoid-all', 'css', 'legacy'],
+          mode: ['css', 'legacy'],
           avoid: ['tr', '.print-avoid-break', 'thead', 'tfoot', 'h1', 'h2', 'h3'],
         },
       };
