@@ -195,8 +195,8 @@ Normas de extracción profesional de Formación Profesional de Hostelería:
         }
       };
 
-      // Probar modelos con fallback inteligente: gemini-3.1-flash-lite (más rápido y disponible), gemini-flash-latest, gemini-3.8-flash
-      const candidateModels = ['gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash'];
+      // Probar modelos con fallback inteligente: gemini-4-hydrogen (principal) y gemini-3.5-flash-lite
+      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
       let response: any = null;
       let lastModelError: any = null;
 
@@ -230,7 +230,7 @@ Normas de extracción profesional de Formación Profesional de Hostelería:
 
       // Si falló con config estructurada, intentar un último rescate sin responseSchema estricto
       if (!response?.text) {
-        for (const modelName of ['gemini-3.1-flash-lite', 'gemini-flash-latest']) {
+        for (const modelName of ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']) {
           try {
             response = await ai.models.generateContent({
               model: modelName,
@@ -312,6 +312,293 @@ Normas de extracción profesional de Formación Profesional de Hostelería:
         ? 'El servicio de IA está temporalmente sobrecargado. Por favor, reintenta en unos instantes.'
         : (err?.message || 'Error al procesar el archivo PDF de la receta con IA.');
       return res.status(500).json({ error: errorMsg });
+    }
+  });
+
+  // API para analizar facturas de proveedores (JPG, PNG, WEBP, PDF) con Gemini multimodal y JSON Schema
+  app.post(['/api/invoices/analyze', '/api/invoices/analyze/'], async (req, res) => {
+    try {
+      const { fileBase64, mimeType: providedMimeType, filename } = req.body;
+      if (!fileBase64 || typeof fileBase64 !== 'string') {
+        return res.status(400).json({ error: 'No se ha proporcionado ningún archivo de factura.' });
+      }
+
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(500).json({ error: 'La clave de Gemini API no está configurada en el servidor.' });
+      }
+
+      // Detectar y validar MIME type admitido (JPG, PNG, WEBP, PDF)
+      const lowerName = String(filename || '').toLowerCase();
+      let mimeType = String(providedMimeType || '').toLowerCase().trim();
+      if (!mimeType) {
+        if (fileBase64.startsWith('data:application/pdf') || lowerName.endsWith('.pdf')) {
+          mimeType = 'application/pdf';
+        } else if (fileBase64.startsWith('data:image/jpeg') || fileBase64.startsWith('data:image/jpg') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) {
+          mimeType = 'image/jpeg';
+        } else if (fileBase64.startsWith('data:image/png') || lowerName.endsWith('.png')) {
+          mimeType = 'image/png';
+        } else if (fileBase64.startsWith('data:image/webp') || lowerName.endsWith('.webp')) {
+          mimeType = 'image/webp';
+        }
+      }
+      if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+
+      const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+      if (!allowedMimes.includes(mimeType)) {
+        return res.status(400).json({
+          error: 'Formato de archivo no compatible. Sube una imagen JPG, PNG, WEBP o un documento PDF.'
+        });
+      }
+
+      const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, '').replace(/^data:;base64,/, '').trim();
+      if (!cleanBase64 || cleanBase64.length < 50) {
+        return res.status(400).json({ error: 'El archivo cargado está vacío o dañado.' });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          }
+        }
+      });
+
+      const prompt = `Analiza esta factura o albarán valorado de proveedor de hostelería/alimentación (España / Canarias) y extrae TODOS los datos con máxima precisión contable y culinaria.
+
+REGLAS ESTRICTAS DE EXTRACCIÓN Y CÁLCULO:
+1. PROVEEDOR:
+   - Extrae el nombre comercial o razón social del EMISOR de la factura en 'providerName' (NUNCA el cliente o destinatario como "IES San Marcos" o centro educativo).
+   - Extrae 'providerTaxId' (CIF/NIF), 'invoiceNumber' y 'invoiceDate' (YYYY-MM-DD) si son visibles.
+2. IMPORTE NETO SIN IMPUESTOS (CRÍTICO):
+   - Usa SIEMPRE importes NETOS sin IGIC ni IVA (base imponible o precio unitario neto tras descuentos de línea).
+   - En Canarias se aplica IGIC (0%, 3%, 7%) y en Península IVA (4%, 10%, 21%). Si una factura muestra precios CON impuesto incluido (ej. ticket de supermercado con PVP IVA/IGIC incluido) y especifica el % de impuesto de la línea o pie, descuenta el impuesto (neto = bruto / (1 + tipo)). Si NO queda claro si un precio incluye o excluye impuestos, calcula tu mejor estimación y marca 'isAmbiguous: true' indicando el motivo exacto en 'ambiguityReason'.
+   - Si hay descuento comercial por línea (% dto), aplícalo al importe neto de la línea.
+3. NORMALIZACIÓN A UNIDAD BASE ('kg', 'L' o 'ud'):
+   - Convierte siempre a una de las 3 unidades base: 'kg' (sólidos y pesos: g -> dividir entre 1000), 'L' (líquidos y volúmenes: ml -> dividir entre 1000, cl -> dividir entre 100), 'ud' (piezas que no se compran por peso/volumen, ej. huevos, piezas de bollería, láminas, botes sin peso especificado).
+   - Calcula 'baseUnitsTotal' = cantidad facturada × contenido neto por bulto/envase en unidad base.
+   - Calcula 'netUnitPrice' = lineNetTotal / baseUnitsTotal (precio neto por 1 kg, 1 L o 1 ud). Redondea a máximo 4 decimales.
+   - Ejemplos reales de obrador y compras:
+     * "HARINA FUERZA W320 SACO 25KG" | Qty: 2 | Neto línea: 42,00 € -> packFormat: "Saco 25 kg", unitBase: "kg", baseUnitsTotal: 50, netUnitPrice: 0.84
+     * "LECHE ENTERA UHT CAJA 12x1L" | Qty: 1 | Neto línea: 14,40 € -> packFormat: "Caja 12×1 L", unitBase: "L", baseUnitsTotal: 12, netUnitPrice: 1.20
+     * "MANTEQUILLA 82% PLACA 2KG" | Qty: 3 | Neto línea: 51,00 € -> packFormat: "Placa 2 kg", unitBase: "kg", baseUnitsTotal: 6, netUnitPrice: 8.50
+     * "FRAMBUESA BANDEJA 500G" | Qty: 4 | Neto línea: 24,00 € -> packFormat: "Bandeja 500 g", unitBase: "kg", baseUnitsTotal: 2, netUnitPrice: 12.00
+     * "ACEITE OLIVA VIRGEN EXTRA GARRAFA 5L" | Qty: 2 | Neto línea: 78,00 € -> packFormat: "Garrafa 5 L", unitBase: "L", baseUnitsTotal: 10, netUnitPrice: 7.80
+     * "HUEVOS FRESCOS L CARTON 30 UD" | Qty: 2 | Neto línea: 13,20 € -> packFormat: "Cartón 30 ud", unitBase: "ud", baseUnitsTotal: 60, netUnitPrice: 0.22
+     * Si el precio unitario en factura ya viene por kg (peso variable, ej. carne/pescado/fruta: 3,450 kg × 8,90 €/kg = 30,71 €), entonces baseUnitsTotal = 3.45, netUnitPrice = 8.90, packFormat = "Peso variable (kg)".
+4. NOMBRE NORMALIZADO ('normalizedName'):
+   - Limpia códigos internos, referencias, marcas irrelevantes y formatos de empaque para facilitar el emparejamiento con el catálogo de ingredientes (ej. "REF 4021 HARINA FUERZA SACO 25KG" -> "Harina de fuerza").
+5. ADVERTENCIAS DE AMBIGÜEDAD ('isAmbiguous' y 'ambiguityReason'):
+   - Marca 'isAmbiguous: true' SIEMPRE que: el texto esté borroso o cortado; no se indique el peso/volumen del envase (ej. "Caja tomate" sin kg); no quede claro si el precio lleva IGIC/IVA incluido; el cálculo matemático no cuadre exactamente con el total de línea; o haya varias interpretaciones posibles del formato.
+6. LÍNEAS QUE NO SON INGREDIENTES ('isLikelyNonIngredient'):
+   - Incluye todas las líneas visibles de la factura para transparencia, pero marca 'isLikelyNonIngredient: true' en portes, transporte, fianzas de cajas/palets, envases vacíos, bolsas, papel film/aluminio, productos de limpieza/desinfección, menaje o descuentos globales.
+7. VALIDACIÓN DEL DOCUMENTO:
+   - Si la imagen está totalmente borrosa/ilegible o NO es una factura/albarán/ticket de compra, establece 'isValidInvoice: false', explica el motivo en 'documentWarning' y devuelve 'items: []'.`;
+
+      const contents = [
+        {
+          inlineData: {
+            mimeType,
+            data: cleanBase64,
+          }
+        },
+        {
+          text: prompt
+        }
+      ];
+
+      const config = {
+        systemInstruction: 'Eres un experto jefe de compras y controller de costes de hostelería, cocina y pastelería en España. Analizas facturas de proveedores con rigor contable, separando siempre importes netos sin IGIC/IVA y normalizando formatos de compra a precio neto por kg, L o ud.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            isValidInvoice: { type: Type.BOOLEAN, description: 'true si el documento es una factura, albarán valorado o ticket de proveedor legible' },
+            documentWarning: { type: Type.STRING, description: 'Advertencia general sobre calidad, impuestos o legibilidad si procede' },
+            providerName: { type: Type.STRING, description: 'Nombre comercial o fiscal del proveedor emisor' },
+            providerTaxId: { type: Type.STRING, description: 'NIF/CIF del proveedor si es visible' },
+            invoiceNumber: { type: Type.STRING, description: 'Número de factura o albarán si es visible' },
+            invoiceDate: { type: Type.STRING, description: 'Fecha de emisión YYYY-MM-DD si es visible' },
+            taxRegimeDetected: { type: Type.STRING, description: 'Régimen fiscal detectado (ej. IGIC, IVA, Mixto, No especificado)' },
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  originalDescription: { type: Type.STRING },
+                  normalizedName: { type: Type.STRING },
+                  quantity: { type: Type.NUMBER },
+                  packFormat: { type: Type.STRING },
+                  lineNetTotal: { type: Type.NUMBER },
+                  unitBase: { type: Type.STRING, enum: ['kg', 'L', 'ud'] },
+                  baseUnitsTotal: { type: Type.NUMBER },
+                  netUnitPrice: { type: Type.NUMBER },
+                  isAmbiguous: { type: Type.BOOLEAN },
+                  ambiguityReason: { type: Type.STRING },
+                  isLikelyNonIngredient: { type: Type.BOOLEAN }
+                },
+                required: [
+                  'originalDescription',
+                  'normalizedName',
+                  'quantity',
+                  'packFormat',
+                  'lineNetTotal',
+                  'unitBase',
+                  'baseUnitsTotal',
+                  'netUnitPrice',
+                  'isAmbiguous',
+                  'isLikelyNonIngredient'
+                ]
+              }
+            }
+          },
+          required: ['isValidInvoice', 'providerName', 'items']
+        }
+      };
+
+      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+      let response: any = null;
+      let lastModelError: any = null;
+
+      for (const modelName of candidateModels) {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            response = await ai.models.generateContent({
+              model: modelName,
+              contents,
+              config
+            });
+            if (response?.text) break;
+          } catch (modelErr: any) {
+            lastModelError = modelErr;
+            const errStr = String(modelErr?.message || modelErr);
+            const isOverloaded =
+              errStr.includes('503') ||
+              errStr.includes('429') ||
+              errStr.includes('high demand') ||
+              errStr.includes('UNAVAILABLE') ||
+              modelErr?.status === 503 ||
+              modelErr?.status === 429;
+            console.warn(`Factura IA intento ${attempt} con ${modelName} falló:`, errStr);
+            if (isOverloaded && attempt < 2) {
+              await new Promise(resolve => setTimeout(resolve, 1500));
+            } else {
+              break;
+            }
+          }
+        }
+        if (response?.text) break;
+      }
+
+      if (!response?.text) {
+        throw new Error(lastModelError?.message || 'No se recibió respuesta del modelo de análisis de facturas.');
+      }
+
+      let responseText = response.text.trim();
+      if (responseText.startsWith('```')) {
+        responseText = responseText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+      }
+      const firstBrace = responseText.indexOf('{');
+      const lastBrace = responseText.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace !== -1 && lastBrace >= firstBrace) {
+        responseText = responseText.substring(firstBrace, lastBrace + 1);
+      }
+
+      let parsed: any;
+      try {
+        parsed = JSON.parse(responseText);
+      } catch (parseErr) {
+        console.error('Error parseando JSON de factura:', parseErr, responseText);
+        return res.status(500).json({
+          error: 'No se pudo interpretar la respuesta estructurada de la factura. Intenta subir una foto más nítida o en formato PDF.'
+        });
+      }
+
+      const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+
+      if (parsed.isValidInvoice === false && rawItems.length === 0) {
+        return res.status(400).json({
+          error: parsed.documentWarning || 'El archivo no parece contener una factura o albarán legible con líneas de producto. Revisa la nitidez de la imagen e inténtalo de nuevo.'
+        });
+      }
+
+      if (rawItems.length === 0) {
+        return res.status(400).json({
+          error: parsed.documentWarning || 'No se detectaron líneas de producto con precios en el documento. Verifica que la factura esté completa y bien enfocada.'
+        });
+      }
+
+      // Saneado numérico y verificación cruzada de coherencia unitaria
+      const sanitizedItems = rawItems.map((item: any, idx: number) => {
+        const quantity = Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0 ? Number(item.quantity) : 1;
+        const lineNetTotal = Number.isFinite(Number(item.lineNetTotal)) && Number(item.lineNetTotal) >= 0 ? Number(item.lineNetTotal) : 0;
+        const baseUnitsTotal = Number.isFinite(Number(item.baseUnitsTotal)) && Number(item.baseUnitsTotal) > 0 ? Number(item.baseUnitsTotal) : quantity;
+        const unitRaw = String(item.unitBase || 'ud').trim();
+        const unitBase: 'kg' | 'L' | 'ud' = unitRaw === 'kg' ? 'kg' : (unitRaw === 'L' || unitRaw === 'l' ? 'L' : 'ud');
+
+        let netUnitPrice = Number.isFinite(Number(item.netUnitPrice)) && Number(item.netUnitPrice) >= 0 ? Number(item.netUnitPrice) : 0;
+        let isAmbiguous = Boolean(item.isAmbiguous);
+        let ambiguityReason = String(item.ambiguityReason || '').trim();
+
+        if (lineNetTotal > 0 && baseUnitsTotal > 0) {
+          const expectedUnitPrice = lineNetTotal / baseUnitsTotal;
+          if (netUnitPrice <= 0) {
+            netUnitPrice = expectedUnitPrice;
+          } else {
+            const diffRatio = Math.abs(netUnitPrice - expectedUnitPrice) / Math.max(expectedUnitPrice, 0.0001);
+            if (diffRatio > 0.08) {
+              isAmbiguous = true;
+              const checkNote = `El importe neto (${lineNetTotal.toFixed(2)} € / ${baseUnitsTotal} ${unitBase} = ${expectedUnitPrice.toFixed(3)} €/${unitBase}) difiere del precio unitario detectado (${netUnitPrice.toFixed(3)} €/${unitBase}).`;
+              ambiguityReason = ambiguityReason ? `${ambiguityReason} ${checkNote}` : checkNote;
+            }
+          }
+        }
+
+        if (netUnitPrice <= 0 && !item.isLikelyNonIngredient) {
+          isAmbiguous = true;
+          const zeroNote = 'No se pudo determinar un precio neto unitario válido.';
+          ambiguityReason = ambiguityReason ? `${ambiguityReason} ${zeroNote}` : zeroNote;
+        }
+
+        return {
+          lineId: `line-${idx}-${Date.now()}`,
+          originalDescription: String(item.originalDescription || '').trim() || `Línea ${idx + 1}`,
+          normalizedName: String(item.normalizedName || item.originalDescription || '').trim() || `Ingrediente ${idx + 1}`,
+          quantity: Number(quantity.toFixed(4)),
+          packFormat: String(item.packFormat || '').trim(),
+          lineNetTotal: Number(lineNetTotal.toFixed(2)),
+          unitBase,
+          baseUnitsTotal: Number(baseUnitsTotal.toFixed(4)),
+          netUnitPrice: Number(netUnitPrice.toFixed(4)),
+          isAmbiguous,
+          ambiguityReason,
+          isLikelyNonIngredient: Boolean(item.isLikelyNonIngredient)
+        };
+      });
+
+      return res.status(200).json({
+        success: true,
+        invoice: {
+          isValidInvoice: parsed.isValidInvoice !== false,
+          documentWarning: String(parsed.documentWarning || '').trim(),
+          providerName: String(parsed.providerName || '').trim(),
+          providerTaxId: String(parsed.providerTaxId || '').trim(),
+          invoiceNumber: String(parsed.invoiceNumber || '').trim(),
+          invoiceDate: String(parsed.invoiceDate || '').trim(),
+          taxRegimeDetected: String(parsed.taxRegimeDetected || '').trim(),
+          items: sanitizedItems
+        }
+      });
+    } catch (err: any) {
+      console.error('Error analizando factura con Gemini:', err);
+      const errStr = String(err?.message || err);
+      const isOverloaded = errStr.includes('503') || errStr.includes('429') || errStr.includes('high demand') || errStr.includes('UNAVAILABLE');
+      return res.status(isOverloaded ? 503 : 500).json({
+        error: isOverloaded
+          ? 'El servicio de análisis IA está temporalmente ocupado. Reintenta en unos segundos.'
+          : (err?.message || 'Error inesperado al analizar la factura.')
+      });
     }
   });
 

@@ -267,62 +267,6 @@ export default function ImportRecipeModal({
     });
   };
 
-  // Función auxiliar de rescate directo con Gemini si el backend está reiniciando o interceptado
-  const parseWithClientGemini = async (pdfBase64: string, filename: string): Promise<ParsedRecipeData | null> => {
-    try {
-      const apiKey = (process.env as any)?.GEMINI_API_KEY;
-      if (!apiKey) return null;
-
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey });
-
-      const cleanBase64 = pdfBase64.replace(/^data:[^;]+;base64,/, '').replace(/^data:;base64,/, '').trim();
-      let mimeType = 'application/pdf';
-      if (pdfBase64.startsWith('data:image/jpeg') || filename?.toLowerCase().endsWith('.jpg') || filename?.toLowerCase().endsWith('.jpeg')) {
-        mimeType = 'image/jpeg';
-      } else if (pdfBase64.startsWith('data:image/png') || filename?.toLowerCase().endsWith('.png')) {
-        mimeType = 'image/png';
-      } else if (pdfBase64.startsWith('data:image/webp') || filename?.toLowerCase().endsWith('.webp')) {
-        mimeType = 'image/webp';
-      }
-
-      const prompt = `Analiza este documento PDF o imagen de receta/escandallo. Extrae un JSON con: nameES (string), type ('plato'|'elaborado'|'bebida'), descriptionES (string), portions (number), yieldQuantity (number), yieldUnit (string), ingredients (array con name, quantity, unit, grossQuantity, wastePercentage, notes), steps (array de strings), equipment (array de strings). Devuelve SOLO JSON.`;
-
-      for (const modelName of ['gemini-3.1-flash-lite', 'gemini-flash-latest']) {
-        try {
-          const resp = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              { inlineData: { mimeType, data: cleanBase64 } },
-              { text: prompt }
-            ],
-            config: {
-              responseMimeType: 'application/json'
-            }
-          });
-          if (resp?.text) {
-            let text = resp.text.trim();
-            if (text.startsWith('```')) {
-              text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-            }
-            const first = text.indexOf('{');
-            const last = text.lastIndexOf('}');
-            if (first !== -1 && last !== -1 && last >= first) {
-              text = text.substring(first, last + 1);
-            }
-            const parsed = JSON.parse(text);
-            return parsed;
-          }
-        } catch (mErr) {
-          console.warn(`Rescate directo con ${modelName} falló:`, mErr);
-        }
-      }
-    } catch (e) {
-      console.warn('No se pudo ejecutar rescate de IA:', e);
-    }
-    return null;
-  };
-
   // Enviar PDF o imagen al backend para procesamiento con Gemini
   const handleProcessPDF = async () => {
     if (!selectedFile) return;
@@ -411,15 +355,6 @@ export default function ImportRecipeModal({
           await new Promise(r => setTimeout(r, 1200));
         } else {
           break;
-        }
-      }
-
-      // Si la API del servidor no pudo procesar o devolvió HTML, intentar rescate directo con IA en cliente
-      if (!data?.success || !data?.recipe) {
-        setStepMessage('Activando motor secundario de análisis gastronómico...');
-        const rescuedRecipe = await parseWithClientGemini(pdfBase64, selectedFile.name);
-        if (rescuedRecipe && rescuedRecipe.nameES) {
-          data = { success: true, recipe: rescuedRecipe };
         }
       }
 

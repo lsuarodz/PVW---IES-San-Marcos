@@ -34,10 +34,25 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "unit": { "type": "string", "enum": ["kg", "g", "l", "ml", "ud"] },
+        "unit": { "type": "string", "enum": ["kg", "L", "g", "l", "ml", "ud"] },
         "purchasePrice": { "type": "number" },
         "wastePercentage": { "type": "number" },
         "costPerUnit": { "type": "number" },
+        "providerPrices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "providerId": { "type": "string" },
+              "providerName": { "type": "string" },
+              "netPrice": { "type": "number" },
+              "purchaseFormat": { "type": "string" },
+              "updatedAt": { "type": "string", "format": "date-time" }
+            },
+            "required": ["providerName", "netPrice", "updatedAt"]
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },

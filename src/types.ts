@@ -1,3 +1,11 @@
+export interface IngredientProviderPrice {
+  providerId?: string;
+  providerName: string;
+  netPrice: number; // Precio neto por unidad base sin IGIC/IVA
+  purchaseFormat?: string;
+  updatedAt: string; // ISO date string
+}
+
 export interface Ingredient {
   id: string;
   nameES: string;
@@ -11,6 +19,8 @@ export interface Ingredient {
   unit: string;
   wastePercentage: number;
   allergens: string[];
+  providerPrices?: IngredientProviderPrice[];
+  updatedAt?: string;
   createdBy: string;
   createdAt: string;
 }

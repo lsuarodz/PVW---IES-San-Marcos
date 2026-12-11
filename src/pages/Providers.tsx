@@ -4,20 +4,25 @@ import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
-import { Plus, Trash2, Edit2, Phone, Mail, MapPin, Building2 } from 'lucide-react';
+import { Plus, Trash2, Edit2, Phone, Mail, MapPin, Building2, Receipt } from 'lucide-react';
 import { Provider } from '../types';
 import ConfirmModal from '../components/ConfirmModal';
+import InvoicePriceUpdateModal from '../components/InvoicePriceUpdateModal';
 import { canViewItem } from '../utils/visibility';
+import { getEffectiveProviderPrices, normalizeText } from '../utils/invoiceMatching';
 
 export default function Providers() {
   const { appUser, viewAsStudent, commissionMode } = useAuth();
-  const { providers, users } = useData();
+  const { providers, ingredients, users } = useData();
   const { showToast } = useToast();
   const isAdmin = appUser?.role === 'admin' || appUser?.role === 'docente';
+  const canUpdateFromInvoice = appUser?.role === 'admin' || appUser?.role === 'compras' || appUser?.role === 'docente';
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState<Partial<Provider>>({});
+  const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
+  const [invoiceInitialProviderId, setInvoiceInitialProviderId] = useState<string | null>(null);
 
   const [confirmModal, setConfirmModal] = useState({
     isOpen: false,
@@ -95,22 +100,45 @@ export default function Providers() {
         onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
       />
 
-      <div className="flex justify-between items-end mb-8">
+      <InvoicePriceUpdateModal
+        isOpen={isInvoiceModalOpen}
+        onClose={() => {
+          setIsInvoiceModalOpen(false);
+          setInvoiceInitialProviderId(null);
+        }}
+        initialProviderId={invoiceInitialProviderId}
+      />
+
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 mb-8">
         <div>
           <h1 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-teal-600 to-emerald-500 tracking-tight mb-2">Proveedores</h1>
-          <p className="text-stone-500 text-lg">Gestiona tu lista de proveedores y contactos.</p>
+          <p className="text-stone-500 text-lg">Gestiona tu lista de proveedores, contactos y tarifas de facturas.</p>
         </div>
-        <button
-          onClick={() => {
-            setFormData({});
-            setEditingId(null);
-            setIsModalOpen(true);
-          }}
-          className="bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2"
-        >
-          <Plus size={20} />
-          Nuevo Proveedor
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {canUpdateFromInvoice && (
+            <button
+              onClick={() => {
+                setInvoiceInitialProviderId(null);
+                setIsInvoiceModalOpen(true);
+              }}
+              className="bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white px-4 py-2.5 rounded-xl font-semibold transition-all flex items-center gap-2 shadow-sm"
+            >
+              <Receipt size={19} />
+              Actualizar precios (Factura)
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setFormData({});
+              setEditingId(null);
+              setIsModalOpen(true);
+            }}
+            className="bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2"
+          >
+            <Plus size={20} />
+            Nuevo Proveedor
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-col gap-3">
@@ -119,7 +147,13 @@ export default function Providers() {
             No hay proveedores registrados.
           </div>
         ) : (
-          providers.map(provider => (
+          providers.map(provider => {
+            const linkedCount = ingredients.filter(ing =>
+              getEffectiveProviderPrices(ing).some(
+                pp => pp.providerId === provider.id || normalizeText(pp.providerName) === normalizeText(provider.name)
+              )
+            ).length;
+            return (
             <div key={provider.id} className="bg-white rounded-xl shadow-sm hover:shadow-md transition-all border border-stone-200 overflow-hidden flex flex-col sm:flex-row items-stretch sm:items-center p-2 sm:px-3 gap-3 group relative">
             <div className="flex-1 flex flex-col min-w-0 py-1">
                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
@@ -128,7 +162,14 @@ export default function Providers() {
                       <Building2 size={12} />
                     </div>
                     <div className="flex flex-col truncate">
-                        <h3 className="text-[13px] font-bold text-stone-900 leading-tight truncate" title={provider.name}>{provider.name}</h3>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[13px] font-bold text-stone-900 leading-tight truncate" title={provider.name}>{provider.name}</h3>
+                          {linkedCount > 0 && (
+                            <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200">
+                              {linkedCount} {linkedCount === 1 ? 'ingrediente' : 'ingredientes'}
+                            </span>
+                          )}
+                        </div>
                         {provider.goodsType && (
                             <span className="text-[9px] font-medium text-stone-500 uppercase tracking-wider">{provider.goodsType}</span>
                         )}
@@ -166,6 +207,19 @@ export default function Providers() {
             </div>
 
             <div className="shrink-0 flex items-center gap-1 border-t sm:border-t-0 sm:border-l border-stone-100 pt-2 sm:pt-0 sm:pl-2 w-full sm:w-auto justify-end mt-1 sm:mt-0">
+                  {canUpdateFromInvoice && (
+                    <button
+                      onClick={() => {
+                        setInvoiceInitialProviderId(provider.id);
+                        setIsInvoiceModalOpen(true);
+                      }}
+                      className="p-1.5 text-teal-600 hover:bg-teal-50 rounded-md transition-colors flex items-center gap-1 text-[11px] font-semibold"
+                      title={`Subir factura de ${provider.name}`}
+                    >
+                      <Receipt size={13} />
+                      <span className="hidden md:inline">Factura</span>
+                    </button>
+                  )}
                   <button onClick={() => openEdit(provider)} className="p-1 text-stone-400 hover:text-teal-600 hover:bg-teal-50 rounded-md transition-colors" title="Editar">
                     <Edit2 size={13} />
                   </button>
@@ -176,7 +230,8 @@ export default function Providers() {
                   )}
             </div>
           </div>
-        )))}
+          );
+        }))}
       </div>
 
       {isModalOpen && (

@@ -128,19 +128,22 @@ service cloud.firestore {
 
     function isValidIngredient() {
       let data = request.resource.data;
-      return hasOnlyAllowedFields(['nameES', 'nameEN', 'unit', 'costPerUnit', 'purchasePrice', 'wastePercentage', 'provider', 'purchaseFormat', 'weightPerUnit', 'formatPrice', 'format', 'allergens', 'createdBy', 'createdAt']) &&
+      return hasOnlyAllowedFields(['id', 'nameES', 'nameEN', 'unit', 'costPerUnit', 'purchasePrice', 'wastePercentage', 'provider', 'purchaseFormat', 'weightPerUnit', 'formatPrice', 'format', 'allergens', 'providerPrices', 'updatedAt', 'createdBy', 'createdAt']) &&
+             (!('id' in data) || isValidString(data.id, 1, 100)) &&
              isValidString(data.nameES, 1, 100) &&
              (!('nameEN' in data) || data.nameEN == "" || isValidString(data.nameEN, 1, 100)) &&
              data.unit in ['kg', 'L', 'g', 'l', 'ml', 'ud'] &&
              data.costPerUnit is number && data.costPerUnit >= 0 &&
              (!('purchasePrice' in data) || (data.purchasePrice is number && data.purchasePrice >= 0)) &&
              (!('wastePercentage' in data) || (data.wastePercentage is number && data.wastePercentage >= 0 && data.wastePercentage <= 99)) &&
-             (!('provider' in data) || data.provider == "" || isValidString(data.provider, 1, 100)) &&
+             (!('provider' in data) || data.provider == "" || isValidString(data.provider, 1, 150)) &&
              (!('purchaseFormat' in data) || data.purchaseFormat == "" || isValidString(data.purchaseFormat, 1, 150)) &&
              (!('weightPerUnit' in data) || (data.weightPerUnit is number && data.weightPerUnit >= 0)) &&
              (!('formatPrice' in data) || (data.formatPrice is number && data.formatPrice >= 0)) &&
              (!('format' in data) || data.format == "" || isValidString(data.format, 1, 100)) &&
              (!('allergens' in data) || data.allergens is list) &&
+             (!('providerPrices' in data) || (data.providerPrices is list && data.providerPrices.size() <= 50)) &&
+             (!('updatedAt' in data) || data.updatedAt is string) &&
              isValidString(data.createdBy, 1, 100) &&
              data.createdAt is string;
     }

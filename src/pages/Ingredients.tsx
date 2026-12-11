@@ -5,28 +5,39 @@ import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
-import { Plus, Trash2, Edit2, Search, AlertCircle, ChevronLeft, ChevronRight, CheckSquare, Square, FileSpreadsheet } from 'lucide-react';
+import { Plus, Trash2, Edit2, Search, AlertCircle, ChevronLeft, ChevronRight, CheckSquare, Square, FileSpreadsheet, Receipt, CheckCircle2, Building2 } from 'lucide-react';
 import { ALLERGENS } from '../constants/allergens';
 import ConfirmModal from '../components/ConfirmModal';
 import ImportCatalogModal from '../components/ImportCatalogModal';
-import { Ingredient } from '../types';
+import InvoicePriceUpdateModal from '../components/InvoicePriceUpdateModal';
+import { Ingredient, IngredientProviderPrice } from '../types';
+import {
+  calculateRealCostWithWaste,
+  computeAffectedRecipeAndMenuUpdates,
+  getEffectiveProviderPrices,
+  normalizeText,
+  sanitizeIngredientForFirestore,
+  upsertIngredientProviderPrice
+} from '../utils/invoiceMatching';
 
 export default function Ingredients() {
   // Obtenemos el usuario actual y sus permisos desde el contexto de autenticación
   const { appUser, commissionMode } = useAuth();
   const canManageIngredients = appUser?.role === 'admin' || appUser?.role === 'compras';
+  const canUpdateFromInvoice = appUser?.role === 'admin' || appUser?.role === 'compras' || appUser?.role === 'docente';
   const isAdmin = appUser?.role === 'admin' || appUser?.role === 'docente';
   const isSuperAdmin = appUser?.role === 'admin';
   const { showToast } = useToast();
   
   // Estados para almacenar los datos de la base de datos
-  const { ingredients, recipes, standardWastes, providers } = useData();
+  const { ingredients, recipes, menus, standardWastes, providers } = useData();
   
   // Estado para el buscador y paginación
   const [search, setSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 20;
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
 
   const isKaled = (appUser?.name?.toLowerCase().includes('kaled') || appUser?.email?.toLowerCase().includes('kaled')) && commissionMode;
   const isGastos = commissionMode && appUser?.commission?.toLowerCase() === 'gastos';
@@ -146,6 +157,100 @@ export default function Ingredients() {
     formatPrice: '' as string | number,
     weightPerUnit: '' as string | number,
   });
+  const [formProviderPrices, setFormProviderPrices] = useState<IngredientProviderPrice[]>([]);
+
+  // Helper para recalcular escandallos y menús afectados cuando cambia el precio de un ingrediente
+  const recalculateDependentCosts = async (updatedIngredient: Ingredient) => {
+    const nextIngredients = ingredients.some(i => i.id === updatedIngredient.id)
+      ? ingredients.map(i => (i.id === updatedIngredient.id ? updatedIngredient : i))
+      : [...ingredients, updatedIngredient];
+
+    const { recipeUpdates, menuUpdates } = computeAffectedRecipeAndMenuUpdates(
+      nextIngredients,
+      recipes,
+      menus
+    );
+
+    if (recipeUpdates.length > 0) {
+      await Promise.all(
+        recipeUpdates.map(async upd => {
+          try {
+            await updateDoc(doc(db, 'recipes', upd.id), { totalCost: upd.totalCost });
+          } catch (err) {
+            console.warn(`Aviso recalculando receta ${upd.id}:`, err);
+          }
+        })
+      );
+    }
+
+    if (menuUpdates.length > 0) {
+      await Promise.all(
+        menuUpdates.map(async upd => {
+          try {
+            await updateDoc(doc(db, 'menus', upd.id), { totalCost: upd.totalCost });
+          } catch (err) {
+            console.warn(`Aviso recalculando menú ${upd.id}:`, err);
+          }
+        })
+      );
+    }
+  };
+
+  // Cambiar el proveedor activo directamente desde la tabla (aplicando su precio neto si existe)
+  const handleQuickSwitchProvider = async (ing: Ingredient, targetProviderName: string) => {
+    try {
+      const nowIso = new Date().toISOString();
+      const effectivePrices = getEffectiveProviderPrices(ing);
+      const matchedEntry = effectivePrices.find(
+        pp => normalizeText(pp.providerName) === normalizeText(targetProviderName)
+      );
+
+      let updatedIng: Ingredient;
+      if (matchedEntry) {
+        const nextCost = calculateRealCostWithWaste(matchedEntry.netPrice, ing.wastePercentage);
+        updatedIng = {
+          ...ing,
+          provider: matchedEntry.providerName,
+          purchasePrice: matchedEntry.netPrice,
+          costPerUnit: nextCost,
+          purchaseFormat: matchedEntry.purchaseFormat || ing.purchaseFormat,
+          providerPrices: effectivePrices,
+          updatedAt: nowIso
+        };
+      } else {
+        const currentPrice = Number(ing.purchasePrice ?? ing.costPerUnit ?? 0);
+        const linkedProv = providers.find(p => normalizeText(p.name) === normalizeText(targetProviderName));
+        if (targetProviderName.trim()) {
+          const res = upsertIngredientProviderPrice(ing, {
+            providerId: linkedProv?.id,
+            providerName: targetProviderName.trim(),
+            netPrice: currentPrice,
+            setAsActive: true,
+            updatedAt: nowIso
+          });
+          updatedIng = res.updatedIngredient;
+        } else {
+          updatedIng = {
+            ...ing,
+            provider: '',
+            updatedAt: nowIso
+          };
+        }
+      }
+
+      await setDoc(doc(db, 'ingredients', ing.id), sanitizeIngredientForFirestore(updatedIng));
+      await recalculateDependentCosts(updatedIng);
+      if (matchedEntry) {
+        showToast(
+          `Proveedor activo cambiado a ${matchedEntry.providerName} (${matchedEntry.netPrice.toFixed(2)} €/${ing.unit})`,
+          'success'
+        );
+      }
+    } catch (error) {
+      console.error('Error switching provider:', error);
+      showToast('Error al cambiar el proveedor activo', 'error');
+    }
+  };
 
   // Función para guardar un ingrediente (crear nuevo o actualizar existente)
   const handleSubmit = async (e: React.FormEvent) => {
@@ -166,45 +271,78 @@ export default function Ingredients() {
     }
 
     const costPerUnit = purchasePrice / (1 - (safeWaste / 100));
+    const nowIso = new Date().toISOString();
 
     // Si estamos editando usamos el ID existente, si no, generamos uno nuevo
     const id = editingId || doc(collection(db, 'ingredients')).id;
-    const ingredientData: Record<string, any> = {
-      ...formData,
-      purchasePrice,
-      formatPrice: formatPrice > 0 ? formatPrice : undefined,
-      weightPerUnit: weightPerUnit > 0 ? weightPerUnit : undefined,
-      nameEN: editingId ? ingredients.find(i => i.id === editingId)?.nameEN || '' : '',
-      wastePercentage: safeWaste,
-      costPerUnit,
-      createdBy: appUser.group || appUser.name,
-      createdAt: editingId ? (ingredients.find(i => i.id === editingId)?.createdAt || new Date().toISOString()) : new Date().toISOString(),
-    };
-
-    if (ingredientData.formatPrice === undefined) delete ingredientData.formatPrice;
-    if (ingredientData.weightPerUnit === undefined) delete ingredientData.weightPerUnit;
+    const existingIngredient = editingId ? ingredients.find(i => i.id === editingId) : undefined;
 
     try {
+      let resolvedProviderId: string | undefined;
+      let resolvedProviderName = formData.provider.trim();
+
       // Create provider if it doesn't exist
-      if (formData.provider) {
-        const providerName = formData.provider.trim();
-        const providerExists = providers.some(p => p.name.toLowerCase() === providerName.toLowerCase());
-        
-        if (!providerExists && providerName) {
+      if (resolvedProviderName) {
+        const existingProv = providers.find(p => normalizeText(p.name) === normalizeText(resolvedProviderName));
+        if (!existingProv) {
           const newProviderId = doc(collection(db, 'providers')).id;
           await setDoc(doc(db, 'providers', newProviderId), {
             id: newProviderId,
-            name: providerName,
+            name: resolvedProviderName,
             createdBy: appUser.name,
-            createdAt: new Date().toISOString()
+            createdAt: nowIso
           });
-          // Update the formData provider with the exactly typed name just in case
-          ingredientData.provider = providerName;
+          resolvedProviderId = newProviderId;
+        } else {
+          resolvedProviderId = existingProv.id;
+          resolvedProviderName = existingProv.name;
         }
       }
 
+      // Sincronizar lista multi-proveedor sin historial
+      let nextProviderPrices = [...formProviderPrices];
+      if (resolvedProviderName) {
+        const idx = nextProviderPrices.findIndex(
+          pp =>
+            (resolvedProviderId && pp.providerId === resolvedProviderId) ||
+            normalizeText(pp.providerName) === normalizeText(resolvedProviderName)
+        );
+        const updatedEntry: IngredientProviderPrice = {
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          providerName: resolvedProviderName,
+          netPrice: Number(purchasePrice.toFixed(4)),
+          ...(formData.purchaseFormat?.trim() ? { purchaseFormat: formData.purchaseFormat.trim() } : {}),
+          updatedAt: nowIso
+        };
+        if (idx >= 0) {
+          nextProviderPrices[idx] = { ...nextProviderPrices[idx], ...updatedEntry };
+        } else {
+          nextProviderPrices.push(updatedEntry);
+        }
+      }
+
+      const fullIngredient: Ingredient = {
+        id,
+        nameES: formData.nameES.trim(),
+        nameEN: existingIngredient?.nameEN || '',
+        provider: resolvedProviderName,
+        allergens: formData.allergens,
+        unit: formData.unit,
+        purchasePrice,
+        wastePercentage: safeWaste,
+        costPerUnit,
+        purchaseFormat: formData.purchaseFormat?.trim() || undefined,
+        formatPrice: formatPrice > 0 ? formatPrice : undefined,
+        weightPerUnit: weightPerUnit > 0 ? weightPerUnit : undefined,
+        providerPrices: nextProviderPrices.length > 0 ? nextProviderPrices : undefined,
+        createdBy: existingIngredient?.createdBy || appUser.group || appUser.name,
+        createdAt: existingIngredient?.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+
       // Guardamos en Firestore
-      await setDoc(doc(db, 'ingredients', id), ingredientData);
+      await setDoc(doc(db, 'ingredients', id), sanitizeIngredientForFirestore(fullIngredient));
+      await recalculateDependentCosts(fullIngredient);
       setIsModalOpen(false);
       resetForm();
       showToast('Ingrediente guardado correctamente', 'success');
@@ -256,12 +394,13 @@ export default function Ingredients() {
       provider: ingredient.provider || '',
       allergens: ingredient.allergens || [],
       unit: (ingredient.unit as 'kg' | 'L' | 'ud') || 'kg',
-      purchasePrice: ingredient.purchasePrice || ingredient.costPerUnit,
+      purchasePrice: ingredient.purchasePrice ?? ingredient.costPerUnit,
       wastePercentage: ingredient.wastePercentage || 0,
       purchaseFormat: ingredient.purchaseFormat || '',
       formatPrice: ingredient.formatPrice || '',
       weightPerUnit: ingredient.weightPerUnit || '',
     });
+    setFormProviderPrices(getEffectiveProviderPrices(ingredient));
     setEditingId(ingredient.id);
     setIsModalOpen(true);
   };
@@ -272,6 +411,7 @@ export default function Ingredients() {
       allergens: [], unit: 'kg', purchasePrice: '' as string | number, wastePercentage: '' as string | number,
       purchaseFormat: '', formatPrice: '', weightPerUnit: ''
     });
+    setFormProviderPrices([]);
     setEditingId(null);
   };
 
@@ -367,41 +507,57 @@ export default function Ingredients() {
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
       />
-      <div className="flex justify-between items-end mb-8">
+      <InvoicePriceUpdateModal
+        isOpen={isInvoiceModalOpen}
+        onClose={() => setIsInvoiceModalOpen(false)}
+      />
+      <div className="flex flex-col lg:flex-row lg:justify-between lg:items-end gap-4 mb-8">
         <div>
           <h1 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-teal-600 to-emerald-500 tracking-tight mb-2">Ingredientes</h1>
-          <p className="text-stone-500 text-lg">Gestiona el listado de ingredientes y sus costes.</p>
+          <p className="text-stone-500 text-lg">Gestiona el listado de ingredientes, proveedores y sus costes.</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-2.5">
           {activeTab === 'ingredients' && selectedIds.size > 0 && canManageIngredients && (
             <button
               onClick={handleBulkDelete}
-              className="bg-red-50 hover:bg-red-100 text-red-600 px-5 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2 border border-red-200"
+              className="bg-red-50 hover:bg-red-100 text-red-600 px-4 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2 border border-red-200"
             >
-              <Trash2 size={20} />
+              <Trash2 size={18} />
               Eliminar ({selectedIds.size})
             </button>
           )}
           {activeTab === 'ingredients' ? (
-            canManageIngredients && (
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {canUpdateFromInvoice && (
                 <button
-                  onClick={() => setIsImportModalOpen(true)}
-                  className="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 px-4 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2 shadow-xs"
-                  title="Importar catálogo completo o pegar tabla Excel"
+                  onClick={() => setIsInvoiceModalOpen(true)}
+                  className="bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white px-4 py-2.5 rounded-xl font-semibold transition-all flex items-center gap-2 shadow-sm"
+                  title="Subir factura (foto o PDF) para actualizar precios automáticamente"
                 >
-                  <FileSpreadsheet size={19} className="text-emerald-600" />
-                  <span>Importar Catálogo (447)</span>
+                  <Receipt size={19} />
+                  <span>Actualizar con Factura</span>
                 </button>
-                <button
-                  onClick={() => { resetForm(); setIsModalOpen(true); }}
-                  className="bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2"
-                >
-                  <Plus size={20} />
-                  Nuevo Ingrediente
-                </button>
-              </div>
-            )
+              )}
+              {canManageIngredients && (
+                <>
+                  <button
+                    onClick={() => setIsImportModalOpen(true)}
+                    className="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 px-4 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2 shadow-xs"
+                    title="Importar catálogo completo o pegar tabla Excel"
+                  >
+                    <FileSpreadsheet size={19} className="text-emerald-600" />
+                    <span>Importar Catálogo (447)</span>
+                  </button>
+                  <button
+                    onClick={() => { resetForm(); setIsModalOpen(true); }}
+                    className="bg-teal-600 hover:bg-teal-700 text-white px-4 py-2.5 rounded-xl font-medium transition-colors flex items-center gap-2"
+                  >
+                    <Plus size={19} />
+                    Nuevo Ingrediente
+                  </button>
+                </>
+              )}
+            </div>
           ) : (
             canManageIngredients && (
               <button
@@ -460,6 +616,7 @@ export default function Ingredients() {
           </div>
         </div>
 
+        <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-stone-50 border-b border-stone-200">
@@ -476,7 +633,7 @@ export default function Ingredients() {
                 </button>
               </th>
               <th className="px-6 py-4 text-sm font-semibold text-stone-900">Nombre</th>
-              <th className="px-6 py-4 text-sm font-semibold text-stone-900">Proveedor</th>
+              <th className="px-6 py-4 text-sm font-semibold text-stone-900">Proveedor activo</th>
               <th className="px-6 py-4 text-sm font-semibold text-stone-900">Alérgenos</th>
               <th className="px-6 py-4 text-sm font-semibold text-stone-900">Usado en</th>
               <th className="px-6 py-4 text-sm font-semibold text-stone-900">Coste Real / Unidad</th>
@@ -484,7 +641,10 @@ export default function Ingredients() {
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200">
-            {paginatedIngredients.map((ing) => (
+            {paginatedIngredients.map((ing) => {
+              const linkedProviders = getEffectiveProviderPrices(ing);
+              const hasMultipleProviders = linkedProviders.length > 1;
+              return (
               <tr key={ing.id} className={`hover:bg-stone-50 transition-colors ${selectedIds.has(ing.id) ? 'bg-teal-50/30' : ''}`}>
                 <td className="px-6 py-2">
                   <button 
@@ -500,21 +660,63 @@ export default function Ingredients() {
                 </td>
                 <td className="px-6 py-2">
                   <div className="text-sm text-stone-900 font-medium">{ing.nameES}</div>
+                  {ing.purchaseFormat && (
+                    <div className="text-[11px] text-stone-400 truncate max-w-[200px]" title={ing.purchaseFormat}>
+                      {ing.purchaseFormat}
+                    </div>
+                  )}
                 </td>
                 <td className="px-6 py-2">
-                  <select
-                    value={ing.provider || ''}
-                    onChange={(e) => {
-                      const newProvider = e.target.value;
-                      setDoc(doc(db, 'ingredients', ing.id), { ...ing, provider: newProvider });
-                    }}
-                    className="w-full px-2 py-1 text-sm bg-transparent border border-transparent hover:border-stone-200 focus:border-teal-500 focus:bg-white rounded transition-colors"
-                  >
-                    <option value="">-</option>
-                    {providers.map(p => (
-                      <option key={p.id} value={p.name}>{p.name}</option>
-                    ))}
-                  </select>
+                  <div className="space-y-1 min-w-[165px]">
+                    <select
+                      value={ing.provider || ''}
+                      disabled={!canUpdateFromInvoice}
+                      onChange={(e) => handleQuickSwitchProvider(ing, e.target.value)}
+                      className="w-full px-2 py-1 text-sm bg-transparent border border-transparent hover:border-stone-200 focus:border-teal-500 focus:bg-white rounded transition-colors disabled:opacity-70"
+                    >
+                      <option value="">-</option>
+                      {/* Incluir proveedores vinculados en el ingrediente aunque no estén aún en la colección providers */}
+                      {linkedProviders
+                        .filter(lp => !providers.some(p => normalizeText(p.name) === normalizeText(lp.providerName)))
+                        .map(lp => (
+                          <option key={`lp-${lp.providerName}`} value={lp.providerName}>
+                            {lp.providerName} ({lp.netPrice.toFixed(2)} €)
+                          </option>
+                        ))}
+                      {providers.map(p => {
+                        const matchedPrice = linkedProviders.find(
+                          lp => normalizeText(lp.providerName) === normalizeText(p.name)
+                        );
+                        return (
+                          <option key={p.id} value={p.name}>
+                            {p.name}{matchedPrice ? ` (${matchedPrice.netPrice.toFixed(2)} €)` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {hasMultipleProviders && (
+                      <div className="flex flex-wrap items-center gap-1 px-2">
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200">
+                          {linkedProviders.length} proveedores
+                        </span>
+                        {linkedProviders
+                          .filter(lp => normalizeText(lp.providerName) !== normalizeText(ing.provider || ''))
+                          .slice(0, 2)
+                          .map(alt => (
+                            <button
+                              key={alt.providerName}
+                              type="button"
+                              disabled={!canUpdateFromInvoice}
+                              onClick={() => handleQuickSwitchProvider(ing, alt.providerName)}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 hover:bg-teal-100 text-stone-600 hover:text-teal-800 transition-colors truncate max-w-[130px] disabled:opacity-60"
+                              title={`Cambiar a ${alt.providerName}: ${alt.netPrice.toFixed(2)} €/${ing.unit}`}
+                            >
+                              {alt.providerName}: {alt.netPrice.toFixed(2)}€
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
                 </td>
                 <td className="px-6 py-2">
                   <div className="flex flex-wrap gap-1">
@@ -555,14 +757,29 @@ export default function Ingredients() {
                         type="number"
                         step="0.01"
                         min="0"
-                        value={ing.purchasePrice || ing.costPerUnit}
+                        value={ing.purchasePrice ?? ing.costPerUnit}
                         disabled={!canManageIngredients}
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const newPrice = Number(e.target.value) || 0;
-                          const waste = ing.wastePercentage || 0;
-                          const safeWaste = Math.min(Math.max(waste, 0), 99);
-                          const newCost = newPrice / (1 - (safeWaste / 100));
-                          setDoc(doc(db, 'ingredients', ing.id), { ...ing, purchasePrice: newPrice, costPerUnit: newCost });
+                          const nowIso = new Date().toISOString();
+                          let updatedIng: Ingredient;
+                          if (ing.provider && ing.provider.trim()) {
+                            updatedIng = upsertIngredientProviderPrice(ing, {
+                              providerName: ing.provider,
+                              netPrice: newPrice,
+                              setAsActive: true,
+                              updatedAt: nowIso
+                            }).updatedIngredient;
+                          } else {
+                            updatedIng = {
+                              ...ing,
+                              purchasePrice: newPrice,
+                              costPerUnit: calculateRealCostWithWaste(newPrice, ing.wastePercentage),
+                              updatedAt: nowIso
+                            };
+                          }
+                          await setDoc(doc(db, 'ingredients', ing.id), sanitizeIngredientForFirestore(updatedIng));
+                          await recalculateDependentCosts(updatedIng);
                         }}
                         onFocus={e => e.target.select()}
                         className="w-16 px-1 py-0.5 text-sm font-bold bg-transparent border border-transparent hover:border-stone-200 focus:border-teal-500 focus:bg-white rounded transition-colors text-right disabled:opacity-50"
@@ -578,12 +795,19 @@ export default function Ingredients() {
                         max="99"
                         value={ing.wastePercentage || 0}
                         disabled={!canManageIngredients}
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const newWaste = Number(e.target.value) || 0;
                           const safeWaste = Math.min(Math.max(newWaste, 0), 99);
-                          const price = ing.purchasePrice || ing.costPerUnit;
-                          const newCost = price / (1 - (safeWaste / 100));
-                          setDoc(doc(db, 'ingredients', ing.id), { ...ing, wastePercentage: safeWaste, costPerUnit: newCost });
+                          const price = ing.purchasePrice ?? ing.costPerUnit;
+                          const newCost = calculateRealCostWithWaste(price, safeWaste);
+                          const updatedIng: Ingredient = {
+                            ...ing,
+                            wastePercentage: safeWaste,
+                            costPerUnit: newCost,
+                            updatedAt: new Date().toISOString()
+                          };
+                          await setDoc(doc(db, 'ingredients', ing.id), sanitizeIngredientForFirestore(updatedIng));
+                          await recalculateDependentCosts(updatedIng);
                         }}
                         onFocus={e => e.target.select()}
                         className="w-10 px-1 py-0 text-xs bg-transparent border border-transparent hover:border-stone-200 focus:border-teal-500 focus:bg-white rounded transition-colors text-orange-600 text-right disabled:opacity-50"
@@ -618,16 +842,18 @@ export default function Ingredients() {
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
             {paginatedIngredients.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-6 py-12 text-center text-stone-500">
+                <td colSpan={7} className="px-6 py-12 text-center text-stone-500">
                   No se encontraron ingredientes.
                 </td>
               </tr>
             )}
           </tbody>
         </table>
+        </div>
 
         {/* Controles de paginación */}
         {totalPages > 1 && (
@@ -765,7 +991,7 @@ export default function Ingredients() {
 
                 <div className="grid grid-cols-1 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-stone-700 mb-1">Proveedor</label>
+                    <label className="block text-sm font-medium text-stone-700 mb-1">Proveedor activo (referencia en escandallos)</label>
                     <input
                       type="text"
                       list="providers-list"
@@ -780,6 +1006,88 @@ export default function Ingredients() {
                       ))}
                     </datalist>
                   </div>
+
+                  {/* Lista multi-proveedor registrada en este ingrediente */}
+                  {formProviderPrices.length > 0 && (
+                    <div className="bg-stone-50 rounded-xl border border-stone-200 p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-stone-700 flex items-center gap-1.5">
+                          <Building2 size={14} className="text-teal-600" />
+                          Precios por proveedor ({formProviderPrices.length})
+                        </span>
+                        <span className="text-[11px] text-stone-400">Neto sin impuestos</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {formProviderPrices.map(pp => {
+                          const isActive = normalizeText(pp.providerName) === normalizeText(formData.provider);
+                          const formattedDate = pp.updatedAt
+                            ? new Date(pp.updatedAt).toLocaleDateString('es-ES')
+                            : '';
+                          return (
+                            <div
+                              key={pp.providerName}
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                                isActive
+                                  ? 'bg-teal-50/70 border-teal-300 text-teal-950'
+                                  : 'bg-white border-stone-200 text-stone-700'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold flex items-center gap-1.5">
+                                  <span>{pp.providerName}</span>
+                                  {isActive && (
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-600 text-white">
+                                      <CheckCircle2 size={10} />
+                                      Activo
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-stone-500">
+                                  {pp.purchaseFormat ? `${pp.purchaseFormat} · ` : ''}
+                                  Actualizado: {formattedDate || '-'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-bold text-sm text-stone-900">
+                                  {Number(pp.netPrice).toFixed(2)} €/{formData.unit}
+                                </span>
+                                {!isActive && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFormData(prev => ({
+                                        ...prev,
+                                        provider: pp.providerName,
+                                        purchasePrice: pp.netPrice,
+                                        purchaseFormat: pp.purchaseFormat || prev.purchaseFormat
+                                      }))
+                                    }
+                                    className="px-2 py-1 rounded-md bg-teal-600 hover:bg-teal-700 text-white font-semibold text-[11px] transition-colors"
+                                  >
+                                    Activar
+                                  </button>
+                                )}
+                                {formProviderPrices.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFormProviderPrices(prev =>
+                                        prev.filter(item => normalizeText(item.providerName) !== normalizeText(pp.providerName))
+                                      )
+                                    }
+                                    className="p-1 text-stone-400 hover:text-red-600 rounded"
+                                    title="Desvincular este proveedor"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-stone-50 p-4 rounded-xl border border-stone-200 space-y-4">
