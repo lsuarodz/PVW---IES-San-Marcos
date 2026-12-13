@@ -504,15 +504,60 @@ export default function Quotes() {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const resolveMenuForItem = (item: QuoteItem): Menu | undefined => {
+      if (item.menuId) {
+        const byId = menus.find(m => m.id === item.menuId);
+        if (byId) return byId;
+      }
+      if (item.description.startsWith('Menú: ')) {
+        const menuName = item.description.replace('Menú: ', '').trim();
+        return menus.find(m => m.nameES.trim().toLowerCase() === menuName.toLowerCase());
+      }
+      return undefined;
+    };
+
+    const renderMenuDishesHtml = (item: QuoteItem, compact = false): string => {
+      const menu = resolveMenuForItem(item);
+      if (!menu || !Array.isArray(menu.recipes) || menu.recipes.length === 0) return '';
+
+      const dishNames = menu.recipes
+        .map(recipeId => recipes.find(r => r.id === recipeId)?.nameES?.trim())
+        .filter((name): name is string => Boolean(name));
+
+      if (dishNames.length === 0) return '';
+
+      const fontSize = compact ? '8.5px' : '9.5px';
+      const marginTop = compact ? '2px' : '3px';
+
+      return `
+        <div style="margin-top: ${marginTop}; padding: 1px 0 1px 8px; border-left: 2px solid #99f6e4;">
+          <div style="font-size: 7.5px; font-weight: 700; color: #0f766e; text-transform: uppercase; letter-spacing: 0.04em; line-height: 1.15; margin-bottom: 1px;">
+            Platos incluidos
+          </div>
+          <ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.5px;">
+            ${dishNames.map(name => `
+              <li style="font-size: ${fontSize}; color: #57534e; line-height: 1.18; display: flex; align-items: baseline; gap: 4px; margin: 0; padding: 0;">
+                <span style="color: #0f766e; font-weight: 700; flex-shrink: 0;">•</span>
+                <span>${escapeHtml(name)}</span>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+      `;
+    };
+
     // Collect all menus referenced by items in quote
     const quoteMenus = quote.items
       .map(item => {
-        let menu: Menu | undefined;
-        if (item.menuId) menu = menus.find(m => m.id === item.menuId);
-        if (!menu && item.description.startsWith('Menú: ')) {
-          const menuName = item.description.replace('Menú: ', '').trim();
-          menu = menus.find(m => m.nameES === menuName);
-        }
+        const menu = resolveMenuForItem(item);
         return menu ? { menu, item } : null;
       })
       .filter((entry): entry is { menu: Menu; item: QuoteItem } => Boolean(entry));
@@ -672,13 +717,11 @@ export default function Quotes() {
           body { font-family: system-ui, -apple-system, sans-serif; color: #1c1917; line-height: 1.4; margin: 0; padding: 0; background: #f5f5f4; }
           .quote-page {
             width: 210mm;
-            height: 297mm;
-            max-height: 297mm;
+            min-height: 297mm;
             box-sizing: border-box;
-            padding: 13mm 15mm;
+            padding: 11mm 15mm;
             margin: 0 auto;
             background: white;
-            overflow: hidden;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
@@ -707,15 +750,9 @@ export default function Quotes() {
             button { display: none !important; }
             .quote-page {
               width: 210mm;
-              height: 297mm;
-              max-height: 297mm;
-              padding: 13mm 15mm;
+              min-height: 297mm;
+              padding: 11mm 15mm;
               margin: 0;
-              page-break-after: always;
-              break-after: page;
-              page-break-inside: avoid;
-              break-inside: avoid;
-              overflow: hidden;
               display: flex;
               flex-direction: column;
               justify-content: space-between;
@@ -783,27 +820,28 @@ export default function Quotes() {
           </div>
 
           <!-- 2. Zona Central: Lista de Conceptos Centrada Verticalmente en la Página -->
-          <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; min-height: 0; padding: 18px 0;">
+          <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; min-height: 0; padding: 10px 0;">
             <div style="width: 100%;">
               <!-- Tabla de Conceptos y Menú Base -->
-              <table style="width: 100%; border-collapse: collapse; margin-bottom: 12px;">
+              <table style="width: 100%; border-collapse: collapse; margin-bottom: 10px;">
                 <thead>
                   <tr style="border-bottom: 2px solid #0f766e;">
-                    <th style="padding: 8px 10px; text-align: left; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Descripción del Concepto / Servicio</th>
-                    <th style="padding: 8px 10px; text-align: right; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Cant.</th>
-                    <th style="padding: 8px 10px; text-align: right; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Precio Ud.</th>
-                    <th style="padding: 8px 10px; text-align: right; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Total</th>
+                    <th style="padding: 6px 10px; text-align: left; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Descripción del Concepto / Servicio</th>
+                    <th style="padding: 6px 10px; text-align: right; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Cant.</th>
+                    <th style="padding: 6px 10px; text-align: right; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Precio Ud.</th>
+                    <th style="padding: 6px 10px; text-align: right; color: #0f766e; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;">Total</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${fixedItems.map(item => `
                     <tr style="border-bottom: 1px solid #e7e5e4;">
-                      <td style="padding: 10.5px 10px; font-size: 11.5px; color: #1c1917; line-height: 1.4;">
-                        <strong>${item.description}</strong>
+                      <td style="padding: 7.5px 10px; font-size: 11.5px; color: #1c1917; line-height: 1.3; vertical-align: top;">
+                        <strong>${escapeHtml(item.description)}</strong>
+                        ${renderMenuDishesHtml(item, false)}
                       </td>
-                      <td style="padding: 10.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917;">${item.quantity}</td>
-                      <td style="padding: 10.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917;">${item.unitPrice.toFixed(2)} €</td>
-                      <td style="padding: 10.5px 10px; text-align: right; font-weight: 600; font-size: 11.5px; color: #1c1917;">${item.total.toFixed(2)} €</td>
+                      <td style="padding: 7.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917; vertical-align: top; white-space: nowrap;">${item.quantity}</td>
+                      <td style="padding: 7.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917; vertical-align: top; white-space: nowrap;">${item.unitPrice.toFixed(2)} €</td>
+                      <td style="padding: 7.5px 10px; text-align: right; font-weight: 600; font-size: 11.5px; color: #1c1917; vertical-align: top; white-space: nowrap;">${item.total.toFixed(2)} €</td>
                     </tr>
                   `).join('')}
 
@@ -814,15 +852,15 @@ export default function Quotes() {
                       : baseItem.description;
                     return `
                       <tr style="border-bottom: 1px solid #e7e5e4; background: #fafaf9;">
-                        <td style="padding: 10.5px 10px; font-size: 11.5px; color: #1c1917; line-height: 1.4;">
-                          <strong style="color: #0f766e; text-transform: uppercase;">${groupName}</strong>
-                          <div style="font-size: 10px; color: #57534e; margin-top: 3px;">
-                            Propuesta base: <strong>${cleanBaseDesc}</strong> <span style="color: #78716c;">(ver ${groupItems.length} opciones abajo)</span>
+                        <td style="padding: 7.5px 10px; font-size: 11.5px; color: #1c1917; line-height: 1.3; vertical-align: top;">
+                          <strong style="color: #0f766e; text-transform: uppercase;">${escapeHtml(groupName)}</strong>
+                          <div style="font-size: 10px; color: #57534e; margin-top: 2px;">
+                            Propuesta base: <strong>${escapeHtml(cleanBaseDesc)}</strong> <span style="color: #78716c;">(ver ${groupItems.length} opciones y sus platos abajo)</span>
                           </div>
                         </td>
-                        <td style="padding: 10.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917;">${baseItem.quantity}</td>
-                        <td style="padding: 10.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917;">${baseItem.unitPrice.toFixed(2)} €</td>
-                        <td style="padding: 10.5px 10px; text-align: right; font-weight: 600; font-size: 11.5px; color: #1c1917;">${baseItem.total.toFixed(2)} €</td>
+                        <td style="padding: 7.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917; vertical-align: top; white-space: nowrap;">${baseItem.quantity}</td>
+                        <td style="padding: 7.5px 10px; text-align: right; font-size: 11.5px; color: #1c1917; vertical-align: top; white-space: nowrap;">${baseItem.unitPrice.toFixed(2)} €</td>
+                        <td style="padding: 7.5px 10px; text-align: right; font-weight: 600; font-size: 11.5px; color: #1c1917; vertical-align: top; white-space: nowrap;">${baseItem.total.toFixed(2)} €</td>
                       </tr>
                     `;
                   }).join('')}
@@ -872,15 +910,16 @@ export default function Quotes() {
                                 : item.description;
 
                               return `
-                                <tr style="border-bottom: 1px solid #f1f5f9; ${isBase ? 'background: #f0fdf4/40;' : ''}">
-                                  <td style="padding: 4px 7px; color: #1c1917;">
-                                    <strong>${cleanName}</strong>
+                                <tr style="border-bottom: 1px solid #f1f5f9; ${isBase ? 'background: #f0fdf4;' : ''}">
+                                  <td style="padding: 6px 7px; color: #1c1917; vertical-align: top;">
+                                    <strong>${escapeHtml(cleanName)}</strong>
                                     ${isBase ? ' <span style="font-size: 8px; background: #ccfbf1; color: #0f766e; padding: 1px 4px; border-radius: 3px; font-weight: 600;">BASE</span>' : ''}
+                                    ${renderMenuDishesHtml(item, true)}
                                   </td>
-                                  <td style="padding: 4px 7px; text-align: right; font-weight: 600; color: #1c1917;">
+                                  <td style="padding: 6px 7px; text-align: right; font-weight: 600; color: #1c1917; vertical-align: top; white-space: nowrap;">
                                     ${item.unitPrice.toFixed(2)} €
                                   </td>
-                                  <td style="padding: 4px 7px; text-align: right;">
+                                  <td style="padding: 6px 7px; text-align: right; vertical-align: top; white-space: nowrap;">
                                     ${diffText}
                                   </td>
                                 </tr>
