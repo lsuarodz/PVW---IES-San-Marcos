@@ -1,9 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,500;1,600;1,700;1,800;1,900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,500;1,600;1,700;1,800;1,900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 @import "tailwindcss";
 
 @theme {
   --font-serif: "Cormorant Garamond", serif;
   --font-display: "Playfair Display", serif;
+  --font-report: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --color-stone-50: #fafaf9;
   --color-stone-100: #f5f5f4;
   --color-stone-200: #e7e5e4;
@@ -100,5 +101,124 @@ div#root:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > nav:nth-of
 div#root:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > nav:nth-of-type(1) > div:nth-of-type(4) > div:nth-of-type(1) {
   border-radius: 6px !important;
 }
+
+/* ============================================================================
+   ESTILOS DE INFORME ECONÓMICO EDITABLE Y REGLAS DE IMPRESIÓN A4 (@media print)
+   ============================================================================ */
+.font-report {
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+@media screen {
+  .editable-inline {
+    border-radius: 3px;
+    transition: background-color 150ms ease, box-shadow 150ms ease;
+    border-bottom: 1px dashed rgba(15, 76, 92, 0.22);
+  }
+  .editable-inline:hover {
+    background-color: rgba(20, 184, 166, 0.12);
+    border-bottom-color: rgba(15, 76, 92, 0.55);
+  }
+  .editable-inline:focus {
+    background-color: rgba(255, 255, 255, 0.95);
+    color: #1c1917;
+    box-shadow: 0 0 0 2px rgba(15, 76, 92, 0.35);
+    border-bottom-color: transparent;
+  }
+  .bg-\[\#0F4C5C\] .editable-inline {
+    border-bottom-color: rgba(255, 255, 255, 0.25);
+  }
+  .bg-\[\#0F4C5C\] .editable-inline:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-bottom-color: rgba(255, 255, 255, 0.65);
+  }
+  .bg-\[\#0F4C5C\] .editable-inline:focus {
+    background-color: rgba(255, 255, 255, 0.96);
+    color: #0f172a;
+  }
+}
+
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .economic-report-root,
+  .economic-report-root *,
+  .print-exact {
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .economic-report-sheet {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .print-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .avoid-break-after {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .economic-report-root h1,
+  .economic-report-root h2,
+  .economic-report-root h3,
+  .economic-report-root h4 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .economic-report-root thead {
+    display: table-header-group;
+  }
+
+  .economic-report-root tfoot {
+    display: table-row-group;
+  }
+
+  .economic-report-root tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .editable-inline,
+  [contenteditable="true"],
+  .economic-report-root input {
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    text-decoration: none !important;
+    padding: 0 !important;
+  }
+}
+
 
 

@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { collection, doc, setDoc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
-import { Plus, Trash2, Edit2, Copy, Search, Utensils, Download, CookingPot, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, Trash2, Edit2, Copy, Search, Utensils, Download, CookingPot, ChevronLeft, ChevronRight, BarChart3 } from 'lucide-react';
 import { ALLERGENS } from '../constants/allergens';
 import { getGroupColor } from '../utils/groupColors';
 import { canViewItem } from '../utils/visibility';
@@ -696,6 +697,13 @@ export default function Menus() {
                       {menu.score !== undefined && menu.score !== null ? `Nota: ${menu.score}` : 'Evaluar'}
                     </button>
                   )}
+                  <Link
+                    to={`/menus/${menu.id}/economic-report`}
+                    className="p-2 text-stone-500 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition-colors"
+                    title="Informe Económico / Imprimir"
+                  >
+                    <BarChart3 size={18} />
+                  </Link>
                   <button 
                     onClick={() => exportEquipmentPDF(menu)} 
                     disabled={isPrinting}
@@ -819,7 +827,14 @@ export default function Menus() {
                 </div>
               </div>
               
-              <div className="text-xs text-stone-400 border-t border-stone-100 pt-4 flex flex-col gap-2">
+              <div className="text-xs text-stone-400 border-t border-stone-100 pt-4 flex flex-col gap-3">
+                <Link
+                  to={`/menus/${menu.id}/economic-report`}
+                  className="w-full py-2 px-3 bg-teal-50/80 hover:bg-teal-100 text-teal-800 border border-teal-200/80 rounded-xl font-semibold text-xs transition-colors flex items-center justify-center gap-2"
+                >
+                  <BarChart3 size={15} />
+                  Informe Económico / Imprimir
+                </Link>
                 <div className="flex items-center justify-between">
                   <span>Creado por</span>
                   <span 

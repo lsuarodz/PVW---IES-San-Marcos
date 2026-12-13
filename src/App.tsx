@@ -46,6 +46,7 @@ import Marketing from './pages/Marketing';
 import WorkLists from './pages/WorkLists';
 import Home from './pages/Home';
 import KitchenHub from './pages/KitchenHub';
+import MenuEconomicReport from './pages/MenuEconomicReport';
 
 // ============================================================================
 // COMPONENTE: ProtectedRoute (Ruta Protegida)
@@ -111,6 +112,16 @@ function AppRoutes() {
         Si no, le mostramos el componente <Login />.
       */}
       <Route path="/login" element={appUser ? <Navigate to="/" replace /> : <Login />} />
+
+      {/* Vista HTML dedicada e imprimible para el Análisis Económico de Menús */}
+      <Route
+        path="/menus/:menuId/economic-report"
+        element={
+          <ProtectedRoute>
+            <MenuEconomicReport />
+          </ProtectedRoute>
+        }
+      />
       
       {/* 
         Ruta principal ("/"):
